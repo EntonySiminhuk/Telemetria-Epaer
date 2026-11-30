@@ -8,7 +8,7 @@
 // e BMP280 (pressao + temperatura), ligados por I2C.
 //
 // Ligacao na Heltec WiFi LoRa 32 V3:
-//   VIN -> 3V3   GND -> GND   SDA -> GPIO41   SCL -> GPIO42
+//   VIN -> 3V3   GND -> GND   SDA -> GPIO40   SCL -> GPIO41
 //   (SAO/SDO, NCS e CSB desligados)
 //
 // Usa o controlador I2C_NUM_1. O I2C_NUM_0 fica com o OLED (GPIO17/18).

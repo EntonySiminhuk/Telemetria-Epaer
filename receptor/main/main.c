@@ -2,12 +2,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <math.h>
+#include <time.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "oled.h"
 #include "lora.h"
+#include "pacote.h"
 
 static const char *TAG = "RX";
 
@@ -24,27 +27,30 @@ static const char *TAG = "RX";
 // Nivel LOW = ligado.
 #define VEXT_PIN    GPIO_NUM_36
 
+// Fuso horario usado para mostrar a hora do GPS (Brasilia = UTC-3)
+#define FUSO_HORARIO   (-3)
+
 // ---------------------------------------------------------------------------
-// FORMATO DO PACOTE (texto ASCII, uma linha, sem '\n'). TEM que ser igual ao
-// do transmissor (pasta transmissor/). Os blocos de cada sensor sao separados
-// por " - " (espaco, hifen, espaco):
+// PACOTE RECEBIDO: struct binaria pacote_t de 33 bytes (pacote.h, identico ao
+// do transmissor). Aqui ele e convertido de volta para unidades normais.
 //
-//   CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR
-//   42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45
+// SAIDA PARA O DASHBOARD (serial, 115200): continua IGUAL a de antes, uma
+// linha por pacote valido, com a qualidade do sinal como terceiro bloco:
 //
-// Numeros negativos tem o '-' colado (",-26.2"): por isso a divisao em blocos
-// usa " - " com os espacos, nunca so o '-'.
-//
-// SAIDA PARA O DASHBOARD (serial, 115200): uma linha por pacote valido,
-// com a qualidade do sinal medida aqui como terceiro bloco:
-//
-//   TLM:<linha recebida> - RSSI,SNR
+//   TLM:CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR - RSSI,SNR
 //   TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
+//
+// Os campos novos (velocidade, tensao, corrente, flags) saem em uma linha
+// separada logo depois, para nao quebrar o parser atual do dashboard:
+//
+//   EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS
+//   EXT:42,12.35,0.00,0.00,63
 // ---------------------------------------------------------------------------
 #define PACOTE_SEP        " - "
 #define PACOTE_DATA_ZERO  "00/00/0000 00:00:00"   // GPS ainda sem hora
-#define PACOTE_MAX        128
+#define PACOTE_MAX        64                      // buffer de recepcao (o pacote tem 33 bytes)
 #define SAIDA_PREFIXO     "TLM:"
+#define SAIDA_EXT         "EXT:"
 
 typedef struct {
     unsigned contador;
@@ -56,6 +62,12 @@ typedef struct {
     float    pitch;     // graus
     float    rumo;      // graus, magnetico (0 = sem magnetometro ou GY-91 sem dados)
     float    alt_bar;   // m, barometrica relativa ao ponto onde o transmissor ligou
+    float    vel;       // m/s sobre o solo (GPS)
+    float    tensao;    // V (0 ate o sensor ser ligado)
+    float    corrente;  // A (0 ate o sensor ser ligado)
+    unsigned flags;     // PKT_F_*
+    bool     com_posicao;
+    bool     com_hora;
 } telemetria_t;
 
 // Estatisticas de recepcao
@@ -75,97 +87,76 @@ static estat_t bloco;   // desde o ultimo resumo
 static bool oled_ok;
 
 // ---------------------------------------------------------------------------
-// Interpretacao da linha recebida
+// Interpretacao do pacote recebido
 // ---------------------------------------------------------------------------
 
-// Le `n` numeros separados por ',' ocupando toda a string `s`
-static bool le_numeros(const char *s, double *v, int n)
+// Evita imprimir "-0.0" quando o valor arredonda para zero
+static float sem_menos_zero(float v, float escala)
 {
-    for (int i = 0; i < n; i++) {
-        char *fim;
-        v[i] = strtod(s, &fim);
-        if (fim == s) {
-            return false;
-        }
-        const char esperado = (i < n - 1) ? ',' : '\0';
-        if (*fim != esperado) {
-            return false;
-        }
-        s = fim + 1;
-    }
-    return true;
+    return (roundf(v * escala) == 0.0f) ? 0.0f : v;
 }
 
-// Confere "DD/MM/AAAA HH:MM:SS"
-static bool data_valida(const char *d)
+typedef enum {
+    DEC_OK,
+    DEC_TAMANHO,   // nao tem 33 bytes: nao e um pacote deste projeto
+    DEC_VERSAO,    // versao diferente: transmissor e receptor com firmwares diferentes
+} decodifica_t;
+
+// Converte o pacote binario nas unidades normais
+static decodifica_t telemetria_decodifica(const uint8_t *buf, int n, telemetria_t *t)
 {
-    static const char modelo[] = "99/99/9999 99:99:99";
-    for (int i = 0; modelo[i]; i++) {
-        const bool ok = (modelo[i] == '9') ? (d[i] >= '0' && d[i] <= '9') : (d[i] == modelo[i]);
-        if (!ok) {
-            return false;
-        }
+    if (n != (int)sizeof(pacote_t)) {
+        return DEC_TAMANHO;
     }
-    return true;
-}
-
-// Interpreta a linha (modifica `linha`). Retorna false se o formato nao bate.
-static bool telemetria_parse(char *linha, telemetria_t *t)
-{
-    // Exatamente dois blocos: GPS e GY-91
-    char *sep = strstr(linha, PACOTE_SEP);
-    if (!sep || strstr(sep + strlen(PACOTE_SEP), PACOTE_SEP)) {
-        return false;
-    }
-    *sep = '\0';
-    const char *gps = linha;
-    const char *imu = sep + strlen(PACOTE_SEP);
-
-    // GPS: CONTADOR,DATA,LAT,LON,ALT,SATS
-    char *fim;
-    const unsigned long cont = strtoul(gps, &fim, 10);
-    if (fim == gps || *fim != ',' || cont > 65535) {
-        return false;
-    }
-    const char *data = fim + 1;
-    const char *virgula = strchr(data, ',');
-    if (!virgula || virgula - data != (int)sizeof(t->data) - 1 || !data_valida(data)) {
-        return false;
-    }
-    double g[4];
-    if (!le_numeros(virgula + 1, g, 4)) {
-        return false;
+    pacote_t p;
+    memcpy(&p, buf, sizeof(p));   // memcpy: o buffer nao esta alinhado
+    if (p.versao != PACOTE_VERSAO) {
+        return DEC_VERSAO;
     }
 
-    // GY-91: ROLL,PITCH,RUMO,ALT_BAR
-    double m[4];
-    if (!le_numeros(imu, m, 4)) {
-        return false;
+    memset(t, 0, sizeof(*t));
+    t->contador = p.seq;
+    t->flags = p.flags;
+    t->com_posicao = (p.flags & PKT_F_POSICAO) != 0;
+    t->com_hora = (p.flags & PKT_F_GPS_VIVO) && p.unix_s != 0;
+
+    if (t->com_hora) {
+        time_t local = (time_t)p.unix_s + FUSO_HORARIO * 3600;
+        struct tm tm;
+        gmtime_r(&local, &tm);
+        char tmp[64];
+        snprintf(tmp, sizeof(tmp), "%02d/%02d/%04d %02d:%02d:%02d", tm.tm_mday, tm.tm_mon + 1,
+                 tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
+        memcpy(t->data, tmp, sizeof(t->data) - 1);
+        t->data[sizeof(t->data) - 1] = '\0';
+    } else {
+        memcpy(t->data, PACOTE_DATA_ZERO, sizeof(t->data));
     }
 
-    t->contador = (unsigned)cont;
-    memcpy(t->data, data, sizeof(t->data) - 1);
-    t->data[sizeof(t->data) - 1] = '\0';
-    t->lat = g[0];
-    t->lon = g[1];
-    t->alt = (float)g[2];
-    t->sats = (int)g[3];
-    t->roll = (float)m[0];
-    t->pitch = (float)m[1];
-    t->rumo = (float)m[2];
-    t->alt_bar = (float)m[3];
-    return true;
-}
-
-// Aceita so texto ASCII imprimivel (descarta pacotes binarios de outros aparelhos)
-static bool texto_imprimivel(const uint8_t *b, int n)
-{
-    for (int i = 0; i < n; i++) {
-        if (b[i] < 0x20 || b[i] > 0x7E) {
-            return false;
-        }
+    if (t->com_posicao) {
+        t->lat = p.lat_e7 / 1e7;
+        t->lon = p.lon_e7 / 1e7;
+        t->alt = p.alt_gps_dm / 10.0f;
     }
-    return true;
+    t->sats = (p.flags & PKT_F_GPS_VIVO) ? p.sats : 0;
+    if (p.flags & PKT_F_IMU) {
+        t->roll = p.roll_cd / 100.0f;
+        t->pitch = p.pitch_cd / 100.0f;
+    }
+    if (p.flags & PKT_F_RUMO) {
+        t->rumo = p.rumo_cd / 100.0f;
+    }
+    if (p.flags & PKT_F_ALT_BAR) {
+        t->alt_bar = p.alt_bar_cm / 100.0f;
+    }
+    if (p.flags & PKT_F_VEL) {
+        t->vel = p.vel_cms / 100.0f;
+    }
+    if (p.flags & PKT_F_POTENCIA) {
+        t->tensao = p.tensao_mv / 1000.0f;
+        t->corrente = p.corrente_10ma / 100.0f;
+    }
+    return DEC_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -226,8 +217,8 @@ static unsigned conta_perdidos(uint16_t contador)
 // ---------------------------------------------------------------------------
 static void telemetria_print(const telemetria_t *t, int rssi, float snr)
 {
-    const bool com_posicao = (t->lat != 0.0 || t->lon != 0.0);
-    const bool com_hora = strcmp(t->data, PACOTE_DATA_ZERO) != 0;
+    const bool com_posicao = t->com_posicao;
+    const bool com_hora = t->com_hora;
 
     if (oled_ok) {
         oled_clear();
@@ -277,8 +268,7 @@ static void vext_on(void)
 static void lora_rx_task(void *arg)
 {
     // static: fora da pilha da task
-    static uint8_t buf[PACOTE_MAX + 1];
-    static char linha[PACOTE_MAX + 1];
+    static uint8_t buf[PACOTE_MAX];
 
     esp_err_t err = lora_start_rx();
     if (err != ESP_OK) {
@@ -306,19 +296,16 @@ static void lora_rx_task(void *arg)
             lora_start_rx();
             continue;
         }
-        if (n > PACOTE_MAX || !texto_imprimivel(buf, n)) {
-            ESP_LOGW(TAG, "Pacote descartado: %d bytes que nao sao uma linha de telemetria | "
-                          "RSSI: %d dBm", n, rssi);
+        telemetria_t t = {0};
+        decodifica_t dec = (n > PACOTE_MAX) ? DEC_TAMANHO : telemetria_decodifica(buf, n, &t);
+        if (dec == DEC_TAMANHO) {
+            ESP_LOGW(TAG, "Pacote descartado: %d bytes (esperado %u) | RSSI: %d dBm",
+                     n, (unsigned)sizeof(pacote_t), rssi);
             continue;
         }
-        buf[n] = '\0';
-
-        // O parser modifica a string: trabalha numa copia e guarda a original
-        telemetria_t t;
-        memcpy(linha, buf, (size_t)n + 1);
-        if (!telemetria_parse(linha, &t)) {
-            ESP_LOGW(TAG, "Pacote descartado: formato invalido \"%s\" | RSSI: %d dBm",
-                     (const char *)buf, rssi);
+        if (dec == DEC_VERSAO) {
+            ESP_LOGW(TAG, "Pacote descartado: versao %u (esperada %u). Grave o mesmo firmware nas duas placas.",
+                     buf[0], PACOTE_VERSAO);
             continue;
         }
 
@@ -328,8 +315,13 @@ static void lora_rx_task(void *arg)
         estat_add_pacote(&total, rssi, snr);
         estat_add_pacote(&bloco, rssi, snr);
 
-        // Linha para o dashboard: o pacote exatamente como chegou + qualidade do sinal
-        printf(SAIDA_PREFIXO "%s" PACOTE_SEP "%d,%.1f\n", (const char *)buf, rssi, snr);
+        // Linha para o dashboard (mesmo formato de antes) + qualidade do sinal
+        printf(SAIDA_PREFIXO "%u,%s,%.6f,%.6f,%.1f,%d" PACOTE_SEP "%.1f,%.1f,%.1f,%.2f" PACOTE_SEP "%d,%.1f\n",
+               t.contador, t.data, t.lat, t.lon, t.alt, t.sats,
+               sem_menos_zero(t.roll, 10.0f), sem_menos_zero(t.pitch, 10.0f), t.rumo,
+               sem_menos_zero(t.alt_bar, 100.0f), rssi, snr);
+        // Campos novos em linha separada
+        printf(SAIDA_EXT "%u,%.2f,%.2f,%.2f,%u\n", t.contador, t.vel, t.tensao, t.corrente, t.flags);
 
         telemetria_print(&t, rssi, snr);
 

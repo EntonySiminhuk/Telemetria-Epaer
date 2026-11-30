@@ -96,21 +96,26 @@ Os dois são projetos **ESP-IDF v6.1** independentes, cada um com o seu `CMakeLi
 
 ### Formato da telemetria
 
-O transmissor envia uma linha de texto por pacote, com os dados de cada sensor separados por
-`" - "`:
+O transmissor envia um **pacote binário de 33 bytes** (`pacote_t`, definido em `pacote.h`, que
+é **idêntico** nos dois projetos). Os valores vão como inteiros escalados (por exemplo, o roll
+em centésimos de grau) e há um byte de `flags` que indica quais campos têm dado real. Isso
+reduz o tempo no ar de ~150 ms (texto) para ~72 ms por pacote.
+
+O receptor decodifica o pacote e imprime na serial **a mesma linha `TLM:` de antes**, então o
+parser do dashboard não muda:
 
 ```
-CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR
-42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45
+TLM:CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR - RSSI,SNR
+TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
 ```
 
-O receptor imprime na serial `TLM:<linha recebida> - RSSI,SNR`. A descrição completa dos
-campos, as regras de interpretação (valores zerados, pacotes perdidos, altitude) e um exemplo
-de leitura em Python estão em
+Os campos novos (velocidade GPS, tensão, corrente e flags) saem em uma linha separada
+`EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS`. A descrição completa dos campos, as regras de
+interpretação e um exemplo de leitura em Python estão em
 [receptor/README.md, seção "Formato da telemetria"](receptor/README.md#formato-da-telemetria).
 
-> Transmissor, receptor e dashboard dependem do mesmo formato. Qualquer mudança nele deve
-> alterar os três **no mesmo commit**.
+> Transmissor, receptor e dashboard dependem do mesmo formato. Qualquer mudança em
+> `pacote.h` deve alterar os projetos **no mesmo commit** e subir `PACOTE_VERSAO`.
 
 ### Compilar e gravar
 
