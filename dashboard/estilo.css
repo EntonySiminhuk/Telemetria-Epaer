@@ -1,0 +1,783 @@
+/* Tema: claro por padrao (melhor no sol da pista), escuro se o sistema pedir */
+:root {
+  color-scheme: light dark;
+  --fundo: #eef1f5;
+  --superficie: #ffffff;
+  --borda: #d5dbe3;
+  --texto: #142030;
+  --texto-suave: #586577;
+  --destaque: #1f5fbf;
+  --vivo: #1a8a4a;
+  --atrasado: #b7791f;
+  --parado: #6b7785;
+  --erro: #c53030;
+  /* graficos: cores das series validadas contra a superficie dos cartoes (daltonismo e contraste) */
+  --serie-1: #2a78d6;
+  --serie-2: #eb6834;
+  --grade: #e8ebef;
+  --eixo: #c3c8d0;
+  --texto-eixo: #6b7684;
+  --raio: 10px;
+  --fonte: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fundo: #0d141d;
+    --superficie: #16202c;
+    --borda: #263445;
+    --texto: #e6edf5;
+    --texto-suave: #93a1b3;
+    --destaque: #6aa7ff;
+    --vivo: #3ccf7a;
+    --atrasado: #f0b545;
+    --parado: #8693a3;
+    --erro: #ff6b6b;
+    --serie-1: #3987e5;
+    --serie-2: #d95926;
+    --grade: #1f2b39;
+    --eixo: #34445a;
+    --texto-eixo: #8693a3;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--fundo);
+  color: var(--texto);
+  font-family: var(--fonte);
+  line-height: 1.4;
+}
+
+/* ------------------------------------------------------------------ topo */
+
+.topo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 14px 24px;
+  background: var(--superficie);
+  border-bottom: 1px solid var(--borda);
+}
+
+.marca h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.marca .sub {
+  color: var(--texto-suave);
+  font-size: 0.85rem;
+}
+
+.controles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex: 1;
+}
+
+.rotulo {
+  font-weight: 600;
+}
+
+select,
+button {
+  font: inherit;
+  color: var(--texto);
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+select {
+  max-width: min(420px, 100%);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--destaque);
+}
+
+.marcar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--texto-suave);
+  font-size: 0.9rem;
+}
+
+/* estado da conexao */
+.estado {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.estado .ponto {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.estado--vivo { color: var(--vivo); }
+.estado--atrasado { color: var(--atrasado); }
+.estado--parado,
+.estado--carregando { color: var(--parado); }
+.estado--erro { color: var(--erro); }
+.estado--replay { color: var(--destaque); }
+
+/* ------------------------------------------------------- replay e menus */
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Menu "Exportar CSV" (details/summary: abre e fecha sem JavaScript) */
+.menu {
+  position: relative;
+}
+
+.menu summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 6px 10px;
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  background: var(--fundo);
+}
+
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu summary::after {
+  content: " ▾";
+  color: var(--texto-suave);
+}
+
+.menu summary:hover {
+  border-color: var(--destaque);
+}
+
+.menu.desativado summary {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.menu-opcoes {
+  position: absolute;
+  z-index: 1100; /* acima do mapa (Leaflet usa ate ~1000) */
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  padding: 6px;
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+
+.menu-opcoes button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  border-color: transparent;
+}
+
+.menu-opcoes small {
+  color: var(--texto-suave);
+  font-size: 0.75rem;
+}
+
+/* Barra do replay: fica presa no topo enquanto a pagina rola */
+.barra-replay {
+  position: sticky;
+  top: 0;
+  z-index: 1050;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 24px;
+  background: color-mix(in srgb, var(--destaque) 14%, var(--superficie));
+  border-bottom: 1px solid var(--destaque);
+}
+
+.barra-replay[hidden] {
+  display: none;
+}
+
+.barra-replay-titulo {
+  color: var(--destaque);
+}
+
+#replay-cursor {
+  flex: 1 1 220px;
+  min-width: 0;
+  accent-color: var(--destaque);
+}
+
+.replay-tempo {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.estado--vivo .ponto {
+  animation: pulsar 1.2s ease-in-out infinite;
+}
+
+@keyframes pulsar {
+  50% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .estado--vivo .ponto { animation: none; }
+}
+
+/* ------------------------------------------------------------- conteudo */
+
+main {
+  padding: 20px 24px 32px;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.aviso {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: var(--raio);
+  border: 1px solid var(--atrasado);
+  background: color-mix(in srgb, var(--atrasado) 12%, var(--superficie));
+}
+
+.cartoes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+}
+
+.cartao {
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  padding: 14px 16px;
+  min-width: 0;
+  container-type: inline-size; /* permite fontes proporcionais a largura do cartao (cqi) */
+}
+
+.cartao h2,
+.cartao h3 {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--texto-suave);
+}
+
+/* Numero e unidade lado a lado; se nao couber, a unidade desce em vez de estourar o cartao */
+.valor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 2rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.valor > span {
+  white-space: nowrap;
+}
+
+.valor small {
+  font-family: var(--fonte);
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--texto-suave);
+}
+
+.detalhe {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  color: var(--texto-suave);
+  white-space: pre-line; /* "\n" no texto vira quebra de linha */
+  overflow-wrap: anywhere;
+}
+
+.trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+
+.trio dt {
+  font-size: 0.75rem;
+  color: var(--texto-suave);
+}
+
+.trio dd {
+  margin: 0;
+  font-family: var(--mono);
+  /* "−180°" precisa caber em 1/3 do cartao, mesmo no cartao mais estreito */
+  font-size: clamp(0.9rem, 8cqi, 1.2rem);
+  white-space: nowrap;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------- paineis */
+
+/* Mapa + instrumentos: lado a lado em tela larga, um embaixo do outro em tela estreita */
+.linha-principal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  margin-top: 20px;
+  align-items: start;
+}
+
+.linha-principal > .painel {
+  margin-top: 0;
+}
+
+@media (min-width: 1100px) {
+  .linha-principal {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+}
+
+.painel {
+  margin-top: 20px;
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  padding: 14px 16px 12px;
+}
+
+.painel-topo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 10px;
+}
+
+.painel-topo h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.painel-acoes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+/* ------------------------------------------------------------------ mapa */
+
+.mapa-caixa {
+  position: relative;
+}
+
+.mapa {
+  height: clamp(320px, 58vh, 640px);
+  border-radius: 8px;
+  border: 1px solid var(--borda);
+  background: var(--fundo);
+}
+
+.mapa-aviso {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 500; /* acima dos blocos do mapa, abaixo dos controles */
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  font-size: 0.9rem;
+  max-width: calc(100% - 24px);
+}
+
+/* o Leaflet poe um fundo branco no divIcon: o aviao nao precisa dele */
+.icone-aviao {
+  background: none;
+  border: none;
+}
+
+.aviao {
+  width: 32px;
+  height: 32px;
+  transition: transform 0.4s ease-out;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.6));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aviao { transition: none; }
+}
+
+.legenda {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 10px;
+  font-size: 0.8rem;
+  color: var(--texto-suave);
+}
+
+.legenda ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legenda li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.legenda .amostra {
+  width: 18px;
+  height: 6px;
+  border-radius: 3px;
+}
+
+/* ----------------------------------------------------------- instrumentos */
+
+/* Os instrumentos tem cores fixas (como os reais), iguais no tema claro e no escuro */
+.instrumentos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+
+.instrumento {
+  margin: 0;
+  text-align: center;
+}
+
+.instrumento-desenho svg {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  margin: 0 auto;
+  overflow: visible;
+}
+
+.instrumento figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  font-size: 0.85rem;
+  color: var(--texto-suave);
+}
+
+.instrumento figcaption strong {
+  font-size: 0.95rem;
+  color: var(--texto);
+}
+
+.instrumento .moldura { fill: #20252c; stroke: #3a414b; stroke-width: 2; }
+.instrumento .mostrador { fill: #0f1318; }
+.instrumento .ceu { fill: #2f7fd6; }
+.instrumento .terra { fill: #8a5a2b; }
+.instrumento .linha-horizonte { stroke: #ffffff; stroke-width: 1.5; }
+.instrumento .escada line { stroke: #ffffff; stroke-width: 1.2; }
+.instrumento .escada text { fill: #ffffff; font: 600 7px var(--fonte); }
+.instrumento .marcas-roll line { stroke: #ffffff; stroke-width: 2; }
+.instrumento .ponteiro-roll { fill: #ffffff; }
+.instrumento .indice { fill: #ffb020; }
+.instrumento .simbolo-aviao { fill: none; stroke: #ffd23f; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.instrumento .simbolo-centro { fill: #ffd23f; }
+.instrumento .simbolo-aviao-bussola { fill: #ffd23f; stroke: #1b1b1b; stroke-width: 1; }
+.instrumento .b-cartao line { stroke: #d8dee6; stroke-width: 1.2; }
+.instrumento .b-cartao .cardeal { fill: #ffffff; font: 700 14px var(--fonte); }
+.instrumento .b-cartao .numero { fill: #aab4c0; font: 500 9px var(--fonte); }
+.instrumento .sem-dados circle { fill: rgb(20 24 30 / 0.82); }
+.instrumento .sem-dados text { fill: #ffffff; font: 600 11px var(--fonte); }
+
+/* Giro suave entre um pacote e outro. Origem no centro do desenho (viewBox centrado em 0,0) */
+.h-rolagem,
+.h-arfagem,
+.b-cartao {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  transition: transform 0.45s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .h-rolagem,
+  .h-arfagem,
+  .b-cartao { transition: none; }
+}
+
+/* ---------------------------------------------------------------- enlace */
+
+.painel--enlace {
+  margin-top: 20px;
+}
+
+.estacao-texto {
+  font-size: 0.85rem;
+  color: var(--texto-suave);
+}
+
+.enlace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px 20px;
+  align-items: start;
+}
+
+@media (min-width: 1000px) {
+  .enlace {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  }
+}
+
+.indicadores {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+
+/* Estado do enlace: icone + rotulo (nunca so a cor). O texto usa a cor de texto;
+   so o icone leva a cor de estado. */
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 0;
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.status-icone {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  font-size: 0.9rem;
+  color: #ffffff;
+  background: var(--parado);
+}
+
+.status--bom .status-icone { background: var(--vivo); }
+.status--atencao .status-icone { background: var(--atrasado); color: #1b1b1b; }
+.status--critico .status-icone { background: var(--erro); }
+
+.grafico-area--alta {
+  height: 260px;
+}
+
+.dispersao .detalhe {
+  margin-top: 6px;
+}
+
+/* legenda do grafico de dispersao: pontos sao circulos */
+.grafico-legenda .bolinha {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.icone-estacao {
+  background: none;
+  border: none;
+}
+
+/* modo "clique no mapa para marcar a estacao" */
+.mapa.marcando,
+.mapa.marcando .leaflet-interactive {
+  cursor: crosshair;
+}
+
+/* -------------------------------------------------------------- graficos */
+
+.painel--graficos {
+  margin-top: 20px;
+}
+
+.painel--graficos .aviso {
+  margin-bottom: 12px;
+}
+
+.graficos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 16px 20px;
+}
+
+.grafico {
+  margin: 0;
+  min-width: 0;
+}
+
+.grafico figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  margin-bottom: 4px;
+}
+
+.grafico h3 {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.grafico-legenda {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+  color: var(--texto-suave);
+}
+
+.grafico-legenda li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* chave de linha (traco), como a propria serie */
+.grafico-legenda .traco {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+/* altura fixa inclui o eixo x (o Chart.js desenha o eixo dentro do canvas) */
+.grafico-area {
+  position: relative;
+  height: 190px;
+}
+
+.grafico-vazio {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--texto-suave);
+  pointer-events: none;
+}
+
+.grafico-vazio[hidden] {
+  display: none;
+}
+
+.tabela-caixa {
+  margin-top: 16px;
+  overflow-x: auto; /* a tabela tem muitas colunas: rola dentro da caixa, nao a pagina */
+}
+
+.tabela-caixa table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabela-caixa caption {
+  text-align: left;
+  padding-bottom: 6px;
+  color: var(--texto-suave);
+}
+
+.tabela-caixa th,
+.tabela-caixa td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--borda);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tabela-caixa th {
+  font-weight: 600;
+  color: var(--texto-suave);
+}
+
+.tabela-caixa th:first-child,
+.tabela-caixa td:first-child {
+  text-align: left;
+}
+
+@media (max-width: 600px) {
+  /* Replay no celular: botoes numa linha, barra de tempo inteira embaixo */
+  .barra-replay {
+    gap: 6px 8px;
+    padding: 8px 16px;
+  }
+
+  .barra-replay label[for="sel-replay-velocidade"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #replay-cursor {
+    order: 10;
+    flex-basis: 100%;
+  }
+
+  .topo,
+  main {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .valor {
+    font-size: 1.6rem;
+  }
+}
