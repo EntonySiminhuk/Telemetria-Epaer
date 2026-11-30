@@ -1,0 +1,8 @@
+# Tabela de particoes da Heltec WiFi LoRa 32 V3 (8 MB de flash).
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x180000,
+# Log de voo (formato em main/flog_formato.h). 0x670000 = 6.750.208 bytes.
+# O firmware NAO apaga esta particao; veja o README para baixar e apagar.
+flog,     data, 0x40,    0x190000, 0x670000,

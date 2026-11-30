@@ -17,7 +17,7 @@
 
 esp_err_t lora_init(void);
 
-// Transmite e espera o fim do envio (bloqueia por ~150 ms com SF7 e ~85 bytes).
+// Transmite e espera o fim do envio (bloqueia por ~72 ms com SF7 e 33 bytes).
 // Interrompe a recepcao: chame lora_start_rx() de novo depois.
 esp_err_t lora_send(const uint8_t *data, size_t len);
 

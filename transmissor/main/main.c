@@ -13,13 +13,15 @@
 #include "lora.h"
 #include "gps_filtro.h"
 #include "imu.h"
+#include "pacote.h"
+#include "flog.h"
 
 static const char *TAG = "GPS";
 static const char *TAG_IMU = "IMU";
 static const char *TAG_LORA = "LORA";
 
-// Intervalo entre transmissoes LoRa (2 pacotes/s; com SF7 cada linha ocupa ~150 ms no ar)
-#define LORA_INTERVALO_MS   500
+// Intervalo entre transmissoes LoRa (5 pacotes/s; com SF7 cada pacote de 33 bytes ocupa ~72 ms no ar)
+#define LORA_INTERVALO_MS  220 
 
 #define GPS_UART    UART_NUM_1
 #define GPS_RX_PIN  4    // ligado ao TX do GPS
@@ -32,6 +34,11 @@ static const char *TAG_LORA = "LORA";
 // Heltec WiFi LoRa 32 V3: Vext (GPIO36) alimenta o pino 3V3 "Vext" e o OLED.
 // Nivel LOW = ligado. Necessario se o GPS estiver alimentado pelo Vext.
 #define VEXT_PIN    GPIO_NUM_36
+
+// LED que mostra o estado do GPS: o LED branco da propria Heltec V3 (marcado "LED"
+// na placa), ligado de fabrica no GPIO35. Nao precisa de nenhuma ligacao externa.
+#define GPS_LED_PIN    GPIO_NUM_35
+#define GPS_LED_ATIVO  1   // 1 = o LED acende com nivel alto; 0 = nivel baixo
 
 // Fuso horario em horas em relacao ao UTC (Brasilia = -3)
 #define FUSO_HORARIO   (-3)
@@ -74,18 +81,9 @@ static uint8_t epoca_recebidas;
 static bool epoca_publicada;
 static char epoca_hora[16];
 
-// Pacote enviado pelo LoRa: uma linha de texto ASCII (sem '\n'), com os
-// dados de cada sensor separados por " - " (espaco, hifen, espaco):
-//
-//   CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR
-//   42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45
-//
-// Formato documentado nos READMEs dos dois projetos: o receptor depende dele.
-// Valores negativos tem '-' colado no numero (",-26.2"), entao separar os
-// blocos SEMPRE por " - " com os espacos, nunca so por '-'.
-#define PACOTE_SEP        " - "
-#define PACOTE_DATA_ZERO  "00/00/0000 00:00:00"   // GPS ainda sem hora
-#define PACOTE_MAX        128                     // pior caso ~90 caracteres
+// Pacote enviado pelo LoRa: struct binaria pacote_t de 33 bytes (pacote.h).
+// O receptor converte para a linha de texto "TLM:..." usada pelo dashboard.
+// pacote.h tem que ser identico nos dois projetos.
 
 static bool oled_ok;
 static bool imu_ok;
@@ -220,7 +218,7 @@ static void tela_imu(void)
         oled_text(0, 0, "GY-91");
         oled_hline(1);
         oled_text(0, 3, "GY-91: falha");
-        oled_text(0, 4, "Confira SDA41/SCL42");
+        oled_text(0, 4, "Confira SDA40/SCL41");
         return;
     }
     if (!imu_obter(&imu)) {
@@ -259,6 +257,15 @@ static void tela_rodape(int tela)
         oled_printf(0, 7, "LoRa: #%d", lora_ultimo_enviado);
     } else {
         oled_text(0, 7, "LoRa: --");
+    }
+    // Estado do log em flash, entre o LoRa e o numero da tela (colunas 13 a 17)
+    const int log_pct = flog_percentual();
+    if (flog_cheio()) {
+        oled_text(13, 7, "CHEIO");
+    } else if (log_pct >= 0) {
+        oled_printf(13, 7, "L%d%%", log_pct);
+    } else {
+        oled_text(13, 7, "L--");
     }
     oled_printf(18, 7, "%d/%d", tela + 1, TELA_NUM);
 }
@@ -407,6 +414,7 @@ static void epoca_publicar(void)
     taskEXIT_CRITICAL(&gps_lock);
 
     epoca_publicada = true;
+    flog_gps(&e.l, (int)e.motivo);   // toda epoca vai para o log em flash, aprovada ou nao
 #if SAIDA_CSV
     gps_csv(&e);
 #endif
@@ -641,6 +649,54 @@ static void vext_on(void)
     vTaskDelay(pdMS_TO_TICKS(100));
 }
 
+// LED de status do GPS (LED branco da placa, GPIO35):
+//   aceso fixo        = PRONTO: ha posicao aprovada pelo filtro (e a mesma que vai no pacote LoRa)
+//   piscando devagar  = o GPS esta mandando dados, mas ainda sem posicao aprovada (procurando satelites)
+//   piscando rapido   = o GPS nao manda dados (fio solto, sem energia ou GPS desligado)
+// Ao ligar, o LED acende por 0,5 s para voce conferir que ele funciona.
+static void gps_led_set(bool aceso)
+{
+    gpio_set_level(GPS_LED_PIN, GPS_LED_ATIVO ? aceso : !aceso);
+}
+
+static void gps_led_task(void *arg)
+{
+    gpio_reset_pin(GPS_LED_PIN);
+    gpio_set_direction(GPS_LED_PIN, GPIO_MODE_OUTPUT);
+    gps_led_set(true);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    gps_led_set(false);
+
+    uint32_t fase = 0;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        fase++;
+
+        TickType_t tick_aceito, tick_ultimo;
+        bool tem_aceito;
+        taskENTER_CRITICAL(&gps_lock);
+        tick_aceito = gps_aceito.tick;
+        tick_ultimo = gps_ultimo.tick;
+        tem_aceito = gps_tem_aceito;
+        taskEXIT_CRITICAL(&gps_lock);
+
+        const TickType_t agora = xTaskGetTickCount();
+        const TickType_t idade_max = pdMS_TO_TICKS(GPS_MAX_IDADE_MS);
+        const bool pronto = tem_aceito && (agora - tick_aceito) <= idade_max;
+        const bool vivo = tick_ultimo != 0 && (agora - tick_ultimo) <= idade_max;
+
+        bool aceso;
+        if (pronto) {
+            aceso = true;
+        } else if (vivo) {
+            aceso = (fase % 10) < 5;   // 1 Hz
+        } else {
+            aceso = (fase % 2) == 0;   // 5 Hz
+        }
+        gps_led_set(aceso);
+    }
+}
+
 static void gps_task(void *arg)
 {
     // static: fora da pilha da task
@@ -677,13 +733,32 @@ static void gps_task(void *arg)
 // LoRa
 // ---------------------------------------------------------------------------
 
-// Zera valores que seriam impressos como "-0.0" (ex.: -0.04 com 1 casa)
-static float sem_menos_zero(float v, float meia_casa)
+// Converte float em inteiro escalado, arredondando e saturando no limite do tipo
+static int16_t sat_i16(float v)
 {
-    return (fabsf(v) < meia_casa) ? 0.0f : v;
+    v = roundf(v);
+    if (v > 32767.0f) {
+        return 32767;
+    }
+    if (v < -32768.0f) {
+        return -32768;
+    }
+    return (int16_t)v;
 }
 
-// TRANSMISSOR: a cada LORA_INTERVALO_MS monta a linha com a ultima leitura e envia
+static uint16_t sat_u16(float v)
+{
+    v = roundf(v);
+    if (v < 0.0f) {
+        return 0;
+    }
+    if (v > 65535.0f) {
+        return 65535;
+    }
+    return (uint16_t)v;
+}
+
+// TRANSMISSOR: a cada LORA_INTERVALO_MS monta o pacote binario com a ultima leitura e envia
 static void lora_tx_task(void *arg)
 {
     uint16_t contador = 0;
@@ -721,49 +796,55 @@ static void lora_tx_task(void *arg)
         imu_estado_t imu = {0};
         const bool com_atitude = imu_ok && imu_obter(&imu);
 
-        // ---- Bloco do GPS: CONTADOR,DATA,LAT,LON,ALT,SATS ----
-        // Sem posicao aprovada: LAT, LON e ALT zerados. DATA e SATS continuam
-        // reais enquanto o GPS estiver mandando dados (sem dados: zerados tambem).
+        // ---- Monta o pacote binario (campos sem dado vao zerados, com a flag apagada) ----
         const bool gps_vivo = ultimo.tick != 0 && (agora - ultimo.tick) <= idade_max;
         const gps_leitura_t *g = com_posicao ? &aceito.l : &ultimo.l;
 
-        char data[64] = PACOTE_DATA_ZERO;   // 20 bastam; 64 cobre o pior caso que o GCC calcula
-        if (gps_vivo && g->timestamp) {
-            time_t local = g->timestamp + FUSO_HORARIO * 3600;
-            struct tm t;
-            gmtime_r(&local, &t);
-            snprintf(data, sizeof(data), "%02d/%02d/%04d %02d:%02d:%02d",
-                     t.tm_mday, t.tm_mon + 1, t.tm_year + 1900, t.tm_hour, t.tm_min, t.tm_sec);
+        pacote_t p = {0};
+        p.versao = PACOTE_VERSAO;
+        p.seq = contador;
+
+        if (gps_vivo) {
+            p.flags |= PKT_F_GPS_VIVO;
+            p.unix_s = (g->timestamp > 0) ? (uint32_t)g->timestamp : 0;
+            p.sats = (uint8_t)((g->sats < 0) ? 0 : (g->sats > 255 ? 255 : g->sats));
         }
-        const double lat = com_posicao ? g->lat : 0.0;
-        const double lon = com_posicao ? g->lon : 0.0;
-        const float alt = com_posicao ? g->alt : 0.0f;
-        const int sats = gps_vivo ? g->sats : 0;
-
-        // ---- Bloco do GY-91: ROLL,PITCH,RUMO,ALT_BAR ----
-        // Sensor sem dados: tudo zerado. Sem magnetometro: RUMO 0.
-        const float roll = com_atitude ? sem_menos_zero(imu.roll, 0.05f) : 0.0f;
-        const float pitch = com_atitude ? sem_menos_zero(imu.pitch, 0.05f) : 0.0f;
-        const float rumo = (com_atitude && imu.tem_rumo) ? imu.rumo : 0.0f;
-        const float alt_bar = (com_atitude && imu.tem_alt_rel)
-                              ? sem_menos_zero(imu.alt_rel_m, 0.005f) : 0.0f;
-
-        char linha[PACOTE_MAX];
-        const int n = snprintf(linha, sizeof(linha),
-                               "%u,%s,%.6f,%.6f,%.1f,%d" PACOTE_SEP "%.1f,%.1f,%.1f,%.2f",
-                               contador, data, lat, lon, alt, sats,
-                               roll, pitch, rumo, alt_bar);
-        if (n <= 0 || n >= (int)sizeof(linha)) {
-            ESP_LOGE(TAG_LORA, "Linha do pacote #%u nao coube no buffer", contador);
-            contador++;
-            continue;
+        if (com_posicao) {
+            p.flags |= PKT_F_POSICAO;
+            p.lat_e7 = (int32_t)llround(g->lat * 1e7);
+            p.lon_e7 = (int32_t)llround(g->lon * 1e7);
+            p.alt_gps_dm = sat_i16(g->alt * 10.0f);
+            if (g->vel_ms >= 0) {
+                p.flags |= PKT_F_VEL;
+                p.vel_cms = sat_u16(g->vel_ms * 100.0f);
+            }
         }
+        if (com_atitude) {
+            p.flags |= PKT_F_IMU;
+            p.roll_cd = sat_i16(imu.roll * 100.0f);
+            p.pitch_cd = sat_i16(imu.pitch * 100.0f);
+            if (imu.tem_rumo) {
+                p.flags |= PKT_F_RUMO;
+                const uint16_t rumo_cd = sat_u16(fmodf(imu.rumo, 360.0f) * 100.0f);
+                p.rumo_cd = (rumo_cd >= 36000) ? 0 : rumo_cd;   // 359.999 arredonda para 360.00
+            }
+            if (imu.tem_alt_rel) {
+                p.flags |= PKT_F_ALT_BAR;
+                p.alt_bar_cm = sat_i16(imu.alt_rel_m * 100.0f);
+            }
+        }
+        // tensao_mv e corrente_10ma ficam em 0 e PKT_F_POTENCIA apagada ate ligar o sensor
 
-        esp_err_t err = lora_send((const uint8_t *)linha, (size_t)n);
+        esp_err_t err = lora_send((const uint8_t *)&p, sizeof(p));
         if (err == ESP_OK) {
             lora_ultimo_enviado = contador;
-            ESP_LOGI(TAG_LORA, "#%u enviado (%d bytes, %s%s): %s", contador, n,
-                     com_posicao ? "" : "sem posicao: ", estado, linha);
+            flog_tx(p.seq);
+            ESP_LOGI(TAG_LORA, "#%u enviado (%u bytes, %s%s) lat=%.6f lon=%.6f alt=%.1f vel=%.1f m/s "
+                               "roll=%.1f pitch=%.1f rumo=%.0f altbar=%.2f sats=%u flags=0x%02X",
+                     contador, (unsigned)sizeof(p), com_posicao ? "" : "sem posicao: ", estado,
+                     p.lat_e7 / 1e7, p.lon_e7 / 1e7, p.alt_gps_dm / 10.0, p.vel_cms / 100.0,
+                     p.roll_cd / 100.0, p.pitch_cd / 100.0, p.rumo_cd / 100.0,
+                     p.alt_bar_cm / 100.0, p.sats, p.flags);
         } else {
             ESP_LOGW(TAG_LORA, "Falha ao enviar pacote #%u: %s", contador, esp_err_to_name(err));
         }
@@ -786,8 +867,19 @@ void app_main(void)
         ESP_LOGE(TAG, "Falha ao iniciar o display: %s", esp_err_to_name(err));
     }
 
+    // Log em flash: le a particao para achar onde continuar (1 a 3 s).
+    // Se falhar ou estiver cheia, o resto continua funcionando, so sem log.
+    if (oled_ok) {
+        oled_text(0, 5, "Verificando log...");
+        oled_update();
+    }
+    esp_err_t err_log = flog_iniciar();
+    if (err_log != ESP_OK) {
+        ESP_LOGW(TAG, "Log em flash desligado: %s", esp_err_to_name(err_log));
+    }
+
     // GY-91 primeiro: a calibracao precisa da placa parada logo ao ligar.
-    // Usa o I2C_NUM_1 (GPIO41/42), separado do OLED (I2C_NUM_0, GPIO17/18).
+    // Usa o I2C_NUM_1 (SDA GPIO40 / SCL GPIO41), separado do OLED (I2C_NUM_0, GPIO17/18).
     err = imu_iniciar();
     imu_ok = (err == ESP_OK);
     if (!imu_ok) {
@@ -831,6 +923,8 @@ void app_main(void)
     gps_validador_init(&validador);
     epoca_limpar();
     xTaskCreate(gps_task, "gps_task", 6144, NULL, 5, NULL);  // printf de float usa bastante pilha
+    xTaskCreate(gps_led_task, "gps_led", 2048, NULL, 1, NULL);
+    ESP_LOGI(TAG, "LED de status do GPS no GPIO%d (aceso fixo = posicao pronta)", (int)GPS_LED_PIN);
 
     err = lora_init();
     if (err == ESP_OK) {

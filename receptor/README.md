@@ -26,26 +26,42 @@ I (60292) RX: ===== RESUMO: recebidos 120 | perdidos 0 (0.0%) | corrompidos 0 | 
 
 ## Formato da telemetria
 
-### Linha enviada pelo transmissor (pacote LoRa)
+### Pacote enviado pelo transmissor (binário)
 
-Cada pacote LoRa é **uma linha de texto ASCII** (sem `\n`), enviada 2 vezes por segundo:
+Cada pacote LoRa é a struct binária `pacote_t` de **33 bytes** (`pacote.h`, idêntico ao do
+transmissor), enviada 2 vezes por segundo. O layout campo a campo (offsets, escalas e flags)
+está em [transmissor/README.md, seção "Formato do pacote"](../transmissor/README.md#formato-do-pacote-binário-33-bytes).
+O receptor converte os inteiros escalados de volta para as unidades normais.
 
-```
-CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR
-└──────── bloco do GPS ──────┘   └──── bloco do GY-91 ───┘
-42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45
-```
+### Linhas que o receptor imprime na serial (para o dashboard)
 
-### Linha que o receptor imprime na serial (para o dashboard)
-
-O receptor repassa a linha **exatamente como chegou**, com o prefixo `TLM:` e um terceiro
-bloco com a qualidade do sinal medida por ele:
+A linha `TLM:` mantém **exatamente o formato de antes**, com um terceiro bloco com a qualidade
+do sinal medida pelo receptor:
 
 ```
 TLM:CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR - RSSI,SNR
 TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
     └──────────── bloco 1: GPS ──────────────────┘   └── bloco 2: GY-91 ─┘   └ bloco 3 ┘
 ```
+
+Os campos novos saem em uma **linha separada**, logo depois da `TLM:`, para não quebrar o
+parser atual:
+
+```
+EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS
+EXT:42,12.35,0.00,0.00,63
+```
+
+| Campo | Exemplo | Unidade |
+|---|---|---|
+| `CONTADOR` | `42` | o mesmo da linha `TLM:` (use para casar as duas) |
+| `VEL_MS` | `12.35` | velocidade sobre o solo (GPS), m/s; `0.00` sem posição |
+| `TENSAO_V` | `0.00` | V, `0.00` até o sensor ser ligado |
+| `CORRENTE_A` | `0.00` | A, `0.00` até o sensor ser ligado |
+| `FLAGS` | `63` | byte de flags em decimal: bit 0 posição, 1 GPS vivo, 2 IMU, 3 rumo, 4 altitude barométrica, 5 velocidade, 6 tensão/corrente |
+
+O dashboard deve ignorar linhas que não começam com `TLM:` (e, por ora, `EXT:`), como já faz
+com os logs. O `FLAGS` permite saber com certeza se um campo zerado é "sem dado" ou um zero real.
 
 ### Campos
 
@@ -141,11 +157,11 @@ de Brasília (UTC−3).
 
 ### Se o formato mudar
 
-O formato está definido em `lora_tx_task` no `main.c` do transmissor e em
-`telemetria_parse` no [main/main.c](main/main.c) do receptor. Para acrescentar um campo,
-coloque-o no **fim do bloco** do sensor correspondente, atualize os dois projetos, este
-README e o parser do dashboard **juntos**. Um bloco com quantidade diferente de campos é
-descartado pelo receptor (`Pacote descartado: formato invalido`).
+O formato do pacote está em `pacote.h` (idêntico nos dois projetos), preenchido em
+`lora_tx_task` no transmissor e decodificado em `telemetria_decodifica` no
+[main/main.c](main/main.c) do receptor. Para acrescentar um campo, edite o `pacote.h` dos
+dois projetos, suba `PACOTE_VERSAO`, atualize os dois lados, os READMEs e o parser do dashboard
+**juntos**. Um pacote de outra versão é descartado pelo receptor (`Pacote descartado: versao`).
 
 ## Hardware
 
@@ -189,10 +205,9 @@ Não há ligações externas: tudo usa os componentes da própria placa.
      lê o tamanho, os dados e a qualidade do sinal (RSSI e SNR).
    - Descarta, com aviso no log:
      - pacotes **corrompidos** (erro de CRC ou de cabeçalho), que são contados;
-     - pacotes **binários** ou maiores que 128 bytes, que vêm de outros aparelhos LoRa na
-       mesma frequência;
-     - linhas fora do formato (`telemetria_parse`): sem exatamente dois blocos separados por
-       `" - "`, com quantidade errada de campos, número inválido ou `DATA` fora do padrão.
+     - pacotes que **não têm 33 bytes** (de outros aparelhos LoRa na mesma frequência);
+     - pacotes com `versao` diferente de `PACOTE_VERSAO` (transmissor e receptor com
+       firmwares diferentes).
 
 3. **Pacotes perdidos (`conta_perdidos`)**
    - Um salto no `CONTADOR` de `#10` para `#13` significa 2 pacotes perdidos.
@@ -251,14 +266,15 @@ o receptor não recebe nada (nem pacotes corrompidos).
 | Sync word | padrão do SX1262 (0x1424, não alterado) |
 
 Configuração do SX1262 na Heltec V3: TCXO de 1,8 V pelo DIO3, chave de antena pelo DIO2 e
-regulador DC-DC. Cada linha (~70–90 bytes) ocupa o ar por ~135–155 ms; o transmissor envia 2
+regulador DC-DC. Cada pacote (33 bytes) ocupa o ar por ~72 ms; o transmissor envia 2
 por segundo.
 
 ## Estrutura do projeto
 
 | Arquivo | Conteúdo |
 |---|---|
-| [main/main.c](main/main.c) | Formato e parser da telemetria, estatísticas, saída serial/display, tarefa de recepção e `app_main` |
+| [main/pacote.h](main/pacote.h) | Struct `pacote_t` (33 bytes) e flags; idêntico ao do transmissor |
+| [main/main.c](main/main.c) | Decodificação do pacote, estatísticas, saída serial/display, tarefa de recepção e `app_main` |
 | [main/lora.c](main/lora.c) / [main/lora.h](main/lora.h) | Driver do SX1262 por SPI (recepção contínua e transmissão) e parâmetros do rádio |
 | [main/oled.c](main/oled.c) / [main/oled.h](main/oled.h) | Driver do SSD1306 por I2C com fonte 5x7 (21 colunas x 8 linhas) |
 | [main/CMakeLists.txt](main/CMakeLists.txt) | Componentes usados (GPIO, I2C, SPI) e avisos tratados como erro (`-Wall -Wextra -Werror`) |
@@ -302,9 +318,9 @@ dashboard lê não pode estar aberta ao mesmo tempo no PuTTY ou no `idf.py monit
 |---|---|
 | `Receptor pronto` e nenhum pacote | Confira se o transmissor mostra `#N enviado`, se os parâmetros de `lora.h` são iguais nos dois projetos e se as duas placas têm antena. Teste primeiro com as placas a 2–5 m. |
 | `Pacote corrompido (CRC/cabecalho)` frequente | Sinal fraco (RSSI perto de −120 dBm) ou placas encostadas uma na outra (saturação). Ajuste a distância ou a posição das antenas. |
-| `Pacote descartado: N bytes que nao sao uma linha de telemetria` esporádico | Pacote de outro aparelho LoRa na mesma frequência. É normal e não atrapalha. |
-| `Pacote descartado` em **todos** os pacotes | O transmissor está com um formato antigo (binário de 21/27/31 bytes). Grave a versão atual nas **duas** placas. |
-| `Pacote descartado: formato invalido "..."` | A linha chegou, mas não bate com o formato (campo a mais ou a menos). Transmissor e receptor estão com versões diferentes do formato. |
+| `Pacote descartado: N bytes (esperado 33)` esporádico | Pacote de outro aparelho LoRa na mesma frequência. É normal e não atrapalha. |
+| `Pacote descartado: N bytes (esperado 33)` em **todos** os pacotes | O transmissor está com um formato antigo (linha de texto de ~85 bytes ou binário de outro tamanho). Grave a versão atual nas **duas** placas. |
+| `Pacote descartado: versao X (esperada 1)` | Transmissor e receptor têm `pacote.h` diferentes. Copie o mesmo arquivo para os dois projetos e grave as duas placas. |
 | Nenhum pacote depois da atualização | Transmissor e receptor precisam estar ambos em **SF7**. Uma placa antiga em SF9 não conversa com uma nova em SF7. |
 | Bloco do GY-91 sempre `0.0,0.0,0.0,0.00` | O GY-91 do transmissor falhou ou não está ligado. Veja o log do transmissor (`Falha ao iniciar o GY-91`). |
 | `ALT_BAR` "andando" com o transmissor parado | Normal: a pressão atmosférica e a temperatura mudam (~0,5 m em alguns minutos). O zero é o momento em que o transmissor ligou; reinicie-o pouco antes do voo. |
