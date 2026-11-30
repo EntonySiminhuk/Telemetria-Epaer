@@ -1,0 +1,272 @@
+# Dashboard de telemetria
+
+Página estática (HTML, CSS e JavaScript, sem etapa de build) que mostra a telemetria do
+aeromodelo lida da AWS. Não guarda nenhuma chave da AWS: só chama a URL pública da Lambda
+`epaer-api`, que apenas lê a tabela.
+
+```
+Receptor --MQTT--> IoT Core (epaer/telemetria) --regra--> DynamoDB (epaer-telemetria)
+                                                               ^
+Esta página --a cada 1 s, só os pontos novos--> Lambda epaer-api
+```
+
+## Rodar no computador
+
+A página não abre com dois cliques no `index.html`: o navegador bloqueia os módulos
+JavaScript vindos de `file://`. É preciso um servidor local, que é o [servir.py](servir.py)
+(só usa a biblioteca padrão do Python). Ele desliga o cache do navegador, então depois de
+alterar um arquivo basta recarregar a página (F5).
+
+Os caminhos abaixo são de exemplo (usuário `Lbben`). Em outro computador, troque pelo
+caminho onde o repositório foi baixado.
+
+### Windows (PowerShell)
+
+```powershell
+cd "C:\Users\Lbben\Documents\Faculdade\IoT\EpaerTrabalhoFinal\Telemetria-Epaer-main\dashboard"
+uv run --no-project python servir.py
+```
+
+Com o Python instalado pelo site python.org, `python servir.py` também funciona. O `uv`
+baixa um Python sozinho se não houver nenhum.
+
+### WSL (Ubuntu)
+
+O disco `C:` do Windows aparece no WSL em `/mnt/c`. O Ubuntu já vem com o Python 3:
+
+```bash
+cd /mnt/c/Users/Lbben/Documents/Faculdade/IoT/EpaerTrabalhoFinal/Telemetria-Epaer-main/dashboard
+python3 servir.py
+```
+
+### Abrir a página
+
+Nos dois casos, abra http://localhost:8123 no navegador do Windows. O WSL repassa a porta
+para o Windows automaticamente. Para parar o servidor, use `Ctrl+C` no terminal.
+
+| Opção | Para quê |
+|---|---|
+| `--porta 9000` | Usar outra porta, se a 8123 estiver ocupada |
+| `--rede` | Abrir a página em outro aparelho da mesma rede, como o celular, em `http://<IP do PC>:8123`. No Windows, o firewall pede permissão na primeira vez. |
+
+### Voo simulado (para testar sem o avião)
+
+O simulador publica no IoT Core no mesmo formato do receptor, 2 pacotes por segundo. Ele usa
+o login da AWS CLI, que está configurado no **Windows**: rode-o pelo PowerShell, em outro
+terminal, a partir da pasta raiz do repositório.
+
+```powershell
+cd "C:\Users\Lbben\Documents\Faculdade\IoT\EpaerTrabalhoFinal\Telemetria-Epaer-main"
+uv run nuvem/simulador_voo.py --duracao 180
+```
+
+Se aparecer erro de credencial, o login expirou (vale 12 horas). Renove com
+`aws login --profile utfpr-projeto`.
+
+No WSL não há AWS CLI nem `uv` instalados. Para rodar o simulador lá, seria preciso instalar os
+dois e fazer o `aws login` também dentro do WSL.
+
+## Como funciona
+
+| Arquivo | Conteúdo |
+|---|---|
+| [servir.py](servir.py) | Servidor local sem cache (Windows e WSL) |
+| [index.html](index.html) | Estrutura da página e os cartões |
+| [estilo.css](estilo.css) | Visual (claro por padrão, escuro se o sistema estiver no modo escuro) |
+| [js/config.js](js/config.js) | URL da API e intervalos (consulta a cada 1 s, lista de voos a cada 30 s) |
+| [js/dados.js](js/dados.js) | Consulta à API, pontos do voo, pacotes perdidos e flags (não mexe na tela) |
+| [js/mapa.js](js/mapa.js) | Mapa com a trajetória (Leaflet) |
+| [js/atitude.js](js/atitude.js) | Horizonte artificial e bússola (SVG, sem biblioteca) |
+| [js/graficos.js](js/graficos.js) | Gráficos no tempo (Chart.js) e tabela dos últimos pacotes |
+| [js/enlace.js](js/enlace.js) | Qualidade do enlace LoRa, perdas, distância e sinal × distância |
+| [js/geo.js](js/geo.js) | Distância e direção entre dois pontos (haversine) |
+| [js/replay.js](js/replay.js) | Replay de um voo (barra de tempo, velocidade) |
+| [js/exportar.js](js/exportar.js) | Exportar o voo em CSV |
+| [js/app.js](js/app.js) | Liga os dados aos cartões, ao mapa, à lista de voos e ao indicador de conexão |
+
+- **Lista de voos:** a API sem parâmetros devolve os voos gravados. Com "Seguir o voo mais
+  recente" marcado, a página troca sozinha quando um voo novo aparece. Escolher um voo na
+  lista desmarca essa opção.
+- **Pontos novos:** a cada 1 s a página pede `?voo=<id>&desde=<ts do último ponto>`.
+- **Pacotes perdidos:** mesma conta do receptor (`conta_perdidos`), pelo salto no `seq`.
+- **Flags:** um campo sem o bit correspondente em `flags` aparece como `—` (sem dado), em
+  vez de um zero que pareceria real.
+- **Indicador de conexão:** "Ao vivo" com pacote nos últimos 3 s, "Sem dados novos" até 30 s,
+  depois "Sem dados desde HH:MM:SS". Se a API falhar, mostra o erro e tenta de novo,
+  esperando cada vez mais (até 15 s).
+- **Erros isolados:** se uma parte visual falhar (por exemplo, o mapa sem internet), o erro
+  vai para o console do navegador e o resto da página continua atualizando.
+
+### Mapa
+
+- Biblioteca **Leaflet 1.9.4**, carregada de um CDN com versão fixa. Os blocos do mapa
+  vêm da internet: **Satélite** (Esri) ou **Mapa** (OpenStreetMap), escolhidos no botão de
+  camadas. A página lembra a escolha.
+- A trajetória é colorida pela **altitude barométrica**, em faixas fixas (`FAIXAS_ALT` em
+  [js/mapa.js](js/mapa.js)): azul perto do chão, até vermelho acima de 150 m. Com faixas
+  fixas, um ponto novo nunca obriga a redesenhar o resto do voo.
+- Só entram pontos com posição aprovada pelo GPS (flag `POSICAO`). Se a posição sumir por
+  mais de 3 s, a linha é interrompida, em vez de ligar dois pontos com uma reta que o avião
+  não fez.
+- O ícone do avião aponta para a **direção do deslocamento**, calculada pelas posições.
+  O `RUMO` do GY-91 é magnético (quase 20° de diferença do norte do mapa no Paraná), então
+  só é usado antes de o avião se mover.
+- O círculo preto marca a **partida** (primeira posição do voo).
+- **Seguir o avião** centraliza o mapa a cada pacote. Arrastar o mapa ou clicar em
+  **Ver voo inteiro** desliga essa opção.
+
+### Instrumentos de atitude
+
+Desenhados em SVG em [js/atitude.js](js/atitude.js). Ficam ao lado do mapa em telas com
+1100 px ou mais e embaixo dele nas menores. Mostram o **último pacote**; entre um pacote e
+outro, o movimento é suavizado em 0,45 s.
+
+- **Horizonte artificial:** o símbolo amarelo do avião fica parado e o horizonte se move,
+  como no instrumento real. A escada marca o pitch de 5 em 5°, e as marcas do topo indicam a
+  inclinação (10, 20, 30, 45 e 60°).
+- **Bússola:** o cartão gira para o rumo atual ficar sob o índice laranja. Pontos cardeais em
+  português: N, L, S, O.
+- Embaixo de cada instrumento, o valor vem em palavras ("Inclinado 24° à esquerda",
+  "Nariz 5° acima do horizonte", "158° · S").
+- Sem a flag `IMU` ou `RUMO`, o instrumento fica escurecido com o aviso "Sem dados do
+  GY-91" ou "Sem magnetômetro".
+
+**Sinais (convenção do receptor):** roll positivo = asa direita desce; **pitch positivo =
+nariz desce** (o contrário do habitual na aviação). Por isso:
+
+| Situação | Roll | Pitch | Horizonte na tela |
+|---|---|---|---|
+| Curva à direita | `+` | | gira no sentido anti-horário (ponta direita sobe) |
+| Curva à esquerda | `−` | | gira no sentido horário (ponta esquerda sobe) |
+| Subida (nariz acima) | | `−` | desce |
+| Descida (nariz abaixo) | | `+` | sobe |
+
+O rumo é **magnético**. No Paraná o norte magnético fica quase 20° a oeste do norte do mapa
+(declinação magnética), então a bússola
+e a direção do ícone no mapa (calculada pelo GPS) não batem exatamente. Isso é esperado.
+
+### Gráficos
+
+Feitos com **Chart.js 4.4.7**, carregado de um CDN com versão fixa e hash de integridade
+(`integrity` no `index.html`): se o arquivo do CDN mudar, o navegador recusa.
+
+| Gráfico | Séries |
+|---|---|
+| Altitude (m) | Barométrica e GPS relativa à partida (altitude GPS menos a do primeiro ponto com posição) |
+| Velocidade sobre o solo (m/s) | Velocidade do GPS |
+| Roll e pitch (°) | Roll e pitch do GY-91 |
+| Sinal recebido, RSSI (dBm) | RSSI, com a linha da sensibilidade do SF7 (−123 dBm) |
+| Relação sinal/ruído, SNR (dB) | SNR, com a linha do limite de demodulação do SF7 (−7,5 dB) |
+| Tensão da bateria (V) | Tensão |
+| Corrente da bateria (A) | Corrente |
+
+- **Eixo x:** tempo desde o primeiro pacote do voo (`T+ m:ss`).
+- **Mostrar:** voo inteiro ou só os últimos 5 min, 2 min ou 30 s. A escolha vale para todos
+  os gráficos, e a página lembra dela.
+- **Passar o mouse** mostra uma linha vertical e os valores de todas as séries naquele instante.
+- **Ver tabela:** os últimos 20 pacotes com todos os valores, como alternativa aos gráficos
+  (leitores de tela, ou para copiar números).
+- Um campo sem dado (flag desligada) interrompe a linha em vez de cair para zero. Sem nenhum
+  dado no voo (por exemplo, o sensor de bateria ainda desligado), o gráfico mostra um aviso.
+
+Decisões de visualização (seguindo um guia de gráficos):
+
+- **Um gráfico por grandeza.** Tensão (V) e corrente (A) ficam separadas: dois eixos verticais
+  no mesmo gráfico sugerem relações que não existem.
+- **Cores fixas por série:** azul para a primeira e laranja para a segunda, com tons próprios
+  no tema claro e no escuro (variáveis `--serie-1` e `--serie-2` em `estilo.css`). As duas cores
+  foram validadas contra o fundo dos cartões quanto a contraste e daltonismo.
+- **Duas séries:** legenda em cima e nome curto no fim de cada linha. Os textos usam as cores
+  de texto da página, nunca a cor da série.
+
+**Desempenho:** com um voo de 1 hora (7.200 pacotes), cada atualização leva ~22 ms. Abrir um
+voo desse tamanho pela primeira vez leva ~1 s.
+
+### Enlace LoRa
+
+Painel entre o mapa e os gráficos ([js/enlace.js](js/enlace.js)). Os limites vêm do README
+do receptor (SF7, 125 kHz).
+
+| Indicador | Como é calculado |
+|---|---|
+| **Qualidade do enlace** | Média de RSSI e SNR dos últimos 10 pacotes. **Bom:** RSSI acima de −100 dBm e SNR positivo. **No limite:** RSSI até −115 dBm ou SNR até −5 dB. **Atenção:** o resto. **Sem sinal:** nenhum pacote há mais de 5 s. Sempre com ícone e texto, não só cor. |
+| **Margem de sinal** | RSSI médio menos a sensibilidade do SF7 (−123 dBm): quantos dB ainda sobram |
+| **Perda de pacotes** | Pelo salto no contador, no último minuto e no voo inteiro |
+| **Distância até a estação** | Distância (haversine) e direção do avião vistas da estação, e a máxima do voo |
+
+**Posição da estação de solo.** O receptor não tem GPS. Sem marcação, a estação é o **ponto
+de partida** do voo (primeira posição do avião), o que só vale se o avião decolar ao lado
+dela. Para medir certo, clique em **Marcar estação no mapa** e depois no lugar da antena. A
+posição fica salva neste navegador. **Usar ponto de partida** apaga a marcação.
+
+**Sinal × distância.** Cada pacote é um ponto (RSSI pela distância, com a distância em escala
+log). No espaço livre, o RSSI cai com o log da distância, então a página ajusta
+`RSSI = a + b·log10(d)` por mínimos quadrados e mostra a linha de tendência. Extrapolando até
+−123 dBm, estima o **alcance**. Regras do ajuste:
+
+- usa só pacotes a mais de 20 m (perto da antena o receptor satura);
+- precisa de pelo menos 30 pacotes, com a maior distância pelo menos 3× a menor;
+- o sinal precisa cair com a distância.
+
+O R² mostra o quanto os pontos seguem a curva. **É uma extrapolação:** obstáculos, a
+orientação das antenas e a atitude do avião mudam o sinal, então o alcance real precisa ser
+confirmado em campo. Com a estação marcada no lugar errado o ajuste piora (no teste, o R²
+caiu de 0,93 para 0,53), então marque a estação antes de analisar.
+
+### Rever um voo (replay)
+
+O botão **Rever voo**, no topo, reproduz o voo escolhido desde o primeiro pacote. Toda a
+página (cartões, mapa, instrumentos, gráficos e enlace) mostra o estado daquele instante,
+como se o voo estivesse acontecendo de novo.
+
+- A barra de replay fica presa no topo da tela, com **Reproduzir/Pausar**, a **velocidade**
+  (1×, 2×, 5×, 10× ou 30×), a **barra de tempo** e **Voltar ao vivo**.
+- Arrastar a barra de tempo salta para aquele instante quando ela é solta. Voltar no tempo
+  redesenha tudo desde o começo do voo; com um voo de 1 hora isso leva cerca de 1 s.
+- No fim do voo o replay pausa no último pacote. **Reproduzir** de novo recomeça do início.
+- Dá para rever um voo que ainda está acontecendo: os pacotes novos aumentam a duração, mas
+  só aparecem na tela depois de **Voltar ao vivo**.
+- Iniciar o replay desmarca **Seguir o voo mais recente**, para um voo novo não interromper
+  o replay. Trocar de voo na lista encerra o replay.
+
+Como funciona: o replay monta uma "visão" do voo só com os pacotes até o instante reproduzido
+e entrega essa visão às mesmas partes que mostram o voo ao vivo. Nenhuma delas tem código
+especial para o replay. O "agora" da página (`relogio` em [js/dados.js](js/dados.js)) vira o
+instante reproduzido, então "último pacote: agora" e "sem sinal" continuam corretos.
+
+### Exportar CSV
+
+O menu **Exportar CSV**, no topo, baixa **o voo inteiro** (mesmo durante o replay), em dois
+formatos:
+
+| Opção | Separador | Decimal | Para |
+|---|---|---|---|
+| **Para Excel** | `;` | vírgula | Abrir com dois cliques no Excel em português |
+| **Padrão** | `,` | ponto | Python (`pandas.read_csv`), R, Google Sheets |
+
+Colunas: `voo`, `seq`, `recebido_utc` (hora em que a AWS recebeu), `t_s` (segundos desde o
+primeiro pacote), `data_gps` (horário de Brasília), `lat`, `lon`, `alt_gps_m`, `sats`,
+`alt_bar_m`, `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `tensao_v`,
+`corrente_a`, `rssi_dbm`, `snr_db`, `flags`.
+
+**Um campo sem dado sai vazio, não zero** (por exemplo, `tensao_v` enquanto o sensor de
+bateria não estiver ligado), para não entrar como um zero falso na análise. A coluna `flags`
+vai junto. O arquivo é UTF-8 com BOM, para o Excel mostrar os acentos.
+
+Exemplo em Python:
+
+```python
+import pandas as pd
+voo = pd.read_csv("telemetria_sim-parte5.csv")
+print(voo[["t_s", "alt_bar_m", "vel_ms", "rssi_dbm"]].describe())
+```
+
+## Partes
+
+1. ~~Estrutura, dados e cartões com os valores atuais~~
+2. ~~Mapa com a trajetória~~
+3. ~~Atitude: horizonte artificial e bússola~~
+4. ~~Gráficos no tempo (altitude, velocidade, atitude, bateria)~~
+5. ~~Enlace LoRa (RSSI, SNR, perdas) e distância até a estação~~
+6. ~~Replay de voos antigos e exportar CSV~~
+7. Publicar (Amplify Hosting ou Vercel)
