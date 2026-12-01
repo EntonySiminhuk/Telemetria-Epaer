@@ -1,6 +1,7 @@
 #include <math.h>
 #include <string.h>
 #include "imu.h"
+#include "flog.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
@@ -88,6 +89,7 @@ static void imu_task(void *arg)
     while (1) {
         xTaskDelayUntil(&proximo, pdMS_TO_TICKS(IMU_PERIODO_MS));
         ciclo++;
+        bool leu_imu = false;
 
         if (gy91_ler_imu(&d) == ESP_OK) {
             const int64_t t = esp_timer_get_time();
@@ -116,6 +118,7 @@ static void imu_task(void *arg)
 
             e.tick = xTaskGetTickCount();
             tem_leitura = true;
+            leu_imu = true;
             leituras++;
         } else {
             erros++;
@@ -138,7 +141,12 @@ static void imu_task(void *arg)
                 e.alt_baro_m = gy91_altitude(b.pressao_pa, P0_PADRAO);
                 e.alt_rel_m = (p0_local > 0) ? gy91_altitude(b.pressao_pa, p0_local) : 0;
                 e.tem_alt_rel = (p0_local > 0);
+                flog_baro(&e);
             }
+        }
+
+        if (leu_imu) {
+            flog_imu(&e);   // 100 Hz para o log em flash (so copia para a RAM)
         }
 
         if (tem_leitura) {
