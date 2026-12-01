@@ -40,25 +40,34 @@ O display alterna entre duas telas a cada 3 s:
 |---|---|---|
 | TX | **GPIO4** | RX da UART1 do ESP32 |
 | RX | **GPIO5** | TX da UART1 do ESP32 (necessário para configurar 38400 baud / 5 Hz) |
-| VCC | 3V3 ou Vext | Vext é ligado pelo firmware (GPIO36 em LOW) |
+| VCC | **3V3** | Evite o Vext: ele também alimenta o OLED |
 | GND | GND | GND precisa ser comum |
 
 | GY-91 | Heltec V3 | Observação |
 |---|---|---|
 | VIN | **3V3** | O módulo tem regulador próprio (aceita 3,3 a 5 V) |
 | GND | GND | |
-| SDA | **GPIO41** | I2C_NUM_1 (separado do OLED) |
-| SCL | **GPIO42** | I2C_NUM_1 |
+| SDA | **GPIO40** | I2C_NUM_1 (separado do OLED) |
+| SCL | **GPIO41** | I2C_NUM_1 |
 | 3V3, SAO/SDO, NCS, CSB | não ligar | Desligados: MPU em `0x68`, BMP280 em `0x76` (o driver também procura `0x69`/`0x77`) |
+
+O estado do GPS aparece no **LED branco da própria Heltec V3** (marcado "LED" na placa, **GPIO35**,
+`GPS_LED_PIN` em `main.c`). Não há LED externo para ligar.
+
+O LED mostra o estado do GPS: **aceso fixo** = posição aprovada pelo filtro (pronto, a mesma que vai
+no pacote LoRa); **piscando devagar (1 Hz)** = o GPS manda dados, mas ainda não tem posição
+aprovada; **piscando rápido (5 Hz)** = o GPS não manda dados (fio solto ou sem energia). Ao ligar, o
+LED acende por 0,5 s para você conferir que ele funciona.
 
 Recursos da placa usados pelo firmware (nenhum é compartilhado entre os sensores):
 
 | Função | Periférico | GPIO |
 |---|---|---|
 | GPS | UART1 | 4 (RX), 5 (TX) |
-| GY-91 | I2C_NUM_1 | 41 (SDA), 42 (SCL) |
+| GY-91 | I2C_NUM_1 | 40 (SDA), 41 (SCL) |
 | OLED | I2C_NUM_0 | 17 (SDA), 18 (SCL), 21 (RST) |
 | Rádio SX1262 | SPI2 | 8, 9, 10, 11, 12, 13, 14 |
+| LED de status do GPS (LED branco da placa) | GPIO | 35 |
 | Vext (alimentação do OLED / pino Vext) | GPIO | 36 (LOW = ligado) |
 
 ## Como funciona
@@ -218,52 +227,64 @@ Heltec V3, que precisa usar os mesmos parâmetros de rádio e o mesmo formato de
 
 A `lora_tx_task` acorda a cada `LORA_INTERVALO_MS` (500 ms) e copia as últimas épocas do
 GPS (`gps_aceito` e `gps_ultimo`) e o último estado da IMU (`imu_obter`). As duas cópias
-são protegidas por seção crítica do FreeRTOS. Depois ela monta uma linha de texto e envia.
+são protegidas por seção crítica do FreeRTOS. Depois ela monta o pacote binário (`pacote_t`) e envia.
 
 O display mostra `LoRa: #N` (último pacote enviado) na última linha das duas telas, e o log
-mostra cada linha enviada:
+mostra cada pacote enviado:
 
 ```
-I (3679) LORA: #0 enviado (66 bytes, sem posicao: sem fix): 0,12/11/2026 20:55:58,0.000000,0.000000,0.0,4 - 1.4,6.6,285.0,0.00
+I (3679) LORA: #0 enviado (33 bytes, sem posicao: sem fix) lat=0.000000 lon=0.000000 alt=0.0 vel=0.0 m/s roll=1.4 pitch=6.6 rumo=285 altbar=0.00 sats=4 flags=0x1E
 ```
 
-### Formato do pacote (texto, uma linha)
+### Formato do pacote (binário, 33 bytes)
 
-```
-CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR
-└──────── bloco do GPS ──────┘   └──── bloco do GY-91 ───┘
-42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45
-```
+O pacote é a struct `pacote_t` de [main/pacote.h](main/pacote.h) (**o arquivo é idêntico no
+projeto do receptor**), em little-endian, sem preenchimento (`packed`):
 
-Os blocos de cada sensor são separados por **`" - "` (espaço, hífen, espaço)** e os campos
-por vírgula. Números negativos têm o `-` colado (`,-26.229174`), por isso a separação dos
-blocos deve usar `" - "` com os espaços, **nunca só o `-`**.
+| Offset | Campo | Tipo | Unidade / escala | Quando vai zerado |
+|---|---|---|---|---|
+| 0 | `versao` | `uint8` | `PACOTE_VERSAO` (1); o receptor descarta outra versão | nunca |
+| 1 | `seq` | `uint16` | contador, +1 por pacote (volta a 0 depois de 65535) | nunca |
+| 3 | `unix_s` | `uint32` | hora do GPS, segundos Unix (UTC) | `0` sem hora (flag `GPS_VIVO` apagada) |
+| 7 | `lat_e7` | `int32` | graus × 10⁷ (resolução ~1 cm) | `0` sem posição aprovada |
+| 11 | `lon_e7` | `int32` | graus × 10⁷ | `0` sem posição aprovada |
+| 15 | `alt_gps_dm` | `int16` | altitude GPS, decímetros (satura em ±3276,7 m) | `0` sem posição aprovada |
+| 17 | `alt_bar_cm` | `int16` | altitude do BMP280 relativa ao ponto de partida, cm (satura em ±327 m) | `0` sem BMP280 |
+| 19 | `roll_cd` | `int16` | centésimos de grau (positivo: lado direito desce) | `0` sem IMU |
+| 21 | `pitch_cd` | `int16` | centésimos de grau (positivo: frente desce) | `0` sem IMU |
+| 23 | `rumo_cd` | `uint16` | rumo magnético, centésimos de grau, 0–35999 | `0` sem magnetômetro |
+| 25 | `vel_cms` | `uint16` | velocidade sobre o solo (GPS), cm/s | `0` sem posição aprovada |
+| 27 | `tensao_mv` | `uint16` | tensão da bateria, mV | `0` (reservado: sensor ainda não ligado) |
+| 29 | `corrente_10ma` | `int16` | corrente, unidades de 10 mA | `0` (reservado) |
+| 31 | `sats` | `uint8` | satélites usados | `0` se o GPS parou de mandar dados |
+| 32 | `flags` | `uint8` | bits abaixo | — |
 
-| Campo | Exemplo | Unidade / formato | Quando vai zerado |
-|---|---|---|---|
-| `CONTADOR` | `42` | sequencial 0–65535 (volta a 0); o receptor conta as perdas por ele | nunca |
-| `DATA` | `12/11/2026 20:55:58` | `DD/MM/AAAA HH:MM:SS`, horário de Brasília (`FUSO_HORARIO`), vem do GPS | `00/00/0000 00:00:00` enquanto o GPS não tem hora ou parou de mandar dados |
-| `LAT` | `-26.229174` | graus, 6 casas (~0,1 m) | `0.000000` sem posição aprovada |
-| `LON` | `-52.672226` | graus, 6 casas | `0.000000` sem posição aprovada |
-| `ALT` | `727.9` | m acima do nível do mar (GPS), 1 casa | `0.0` sem posição aprovada |
-| `SATS` | `6` | satélites usados | `0` se o GPS parou de mandar dados |
-| `ROLL` | `1.4` | graus, 1 casa (positivo: lado direito desce) | `0.0` se o GY-91 está sem dados |
-| `PITCH` | `6.6` | graus, 1 casa (positivo: frente desce) | `0.0` se o GY-91 está sem dados |
-| `RUMO` | `285.0` | graus magnéticos 0–359.9, 1 casa | `0.0` sem magnetômetro ou GY-91 sem dados |
-| `ALT_BAR` | `0.45` | m, 2 casas: altitude do BMP280 relativa ao ponto onde o transmissor ligou | `0.00` sem BMP280 ou GY-91 sem dados |
+Bits de `flags` (dizem se o campo tem valor real; **não deduza "sem dado" por valor zero**):
+
+| Bit | Flag | Significa |
+|---|---|---|
+| 0 | `PKT_F_POSICAO` | lat, lon e alt GPS aprovados pelo filtro |
+| 1 | `PKT_F_GPS_VIVO` | GPS mandando dados (`unix_s` e `sats` válidos) |
+| 2 | `PKT_F_IMU` | roll e pitch válidos |
+| 3 | `PKT_F_RUMO` | rumo magnético válido |
+| 4 | `PKT_F_ALT_BAR` | altitude barométrica válida |
+| 5 | `PKT_F_VEL` | velocidade GPS válida |
+| 6 | `PKT_F_POTENCIA` | tensão e corrente válidas (ainda sempre apagada) |
 
 **"Sem posição aprovada"** = o filtro do GPS rejeitou a época (sem fix, fix 2D, poucos
-satélites, HDOP alto etc.) ou a última aprovada tem mais de `GPS_MAX_IDADE_MS` (1 s). Só LAT,
-LON e ALT zeram; DATA e SATS continuam reais para mostrar que o GPS está vivo. O log do
-transmissor mostra o motivo (`sem fix`, `fix 2D`, `GPS sem dados`...).
+satélites, HDOP alto etc.) ou a última aprovada tem mais de `GPS_MAX_IDADE_MS` (1 s). Só
+lat, lon, alt e velocidade zeram; hora e satélites continuam reais para mostrar que o GPS está
+vivo. O log do transmissor mostra o motivo (`sem fix`, `fix 2D`, `GPS sem dados`...).
 
-**`ALT` × `ALT_BAR`**: use a `ALT` (GPS) só como referência absoluta. Com poucos satélites ela
-varia dezenas de metros com a placa parada. A `ALT_BAR` varia ~5 cm entre leituras, mas
-**deriva lentamente** com o clima e o aquecimento (~0,5 m em alguns minutos), então ligue o
-transmissor perto da hora do voo.
+**`alt_gps` × `alt_bar`**: use a altitude GPS só como referência absoluta. Com poucos
+satélites ela varia dezenas de metros com a placa parada. A barométrica varia ~5 cm entre
+leituras, mas **deriva lentamente** com o clima e o aquecimento (~0,5 m em alguns minutos),
+então ligue o transmissor perto da hora do voo.
 
-A linha tem de ~70 a ~90 caracteres (máximo de `PACOTE_MAX` = 128). O receptor
-([receptor](../receptor)) explica como ler esses dados no dashboard.
+**Para mudar o formato**: edite `pacote.h` nos dois projetos (copie o arquivo), suba
+`PACOTE_VERSAO`, atualize o preenchimento em `lora_tx_task` e a decodificação em
+`telemetria_decodifica` do receptor. Mantenha o tamanho pequeno: cada byte a mais aumenta o
+tempo no ar.
 
 ### Rádio (SX1262)
 
@@ -272,11 +293,66 @@ TCXO de 1,8 V pelo DIO3, chave de antena pelo DIO2, regulador DC-DC, modo LoRa,
 915 MHz, **SF7**, 125 kHz, CR 4/5, **17 dBm**, preâmbulo de 8 símbolos, CRC ligado,
 cabeçalho explícito e sync word `0x1424` (rede privada, o padrão do chip).
 São os mesmos parâmetros de rádio do projeto de teste do GY-91.
-Com esses parâmetros, cada linha de ~70–90 bytes ocupa o ar por **~135–155 ms** (~30% do tempo a 2 pacotes/s).
+Com esses parâmetros, cada pacote de 33 bytes ocupa o ar por **~72 ms** (~14% do tempo a 2 pacotes/s).
 
 Pinos internos usados: NSS 8, SCK 9, MOSI 10, MISO 11, RST 12, BUSY 13, DIO1 14.
 
 > **Nunca transmita sem a antena conectada**: a potência refletida pode danificar o SX1262.
+
+## Log em flash
+
+O LoRa leva só 2 pacotes por segundo, então o transmissor grava na flash o que não cabe nele:
+a **IMU a 100 Hz** (aceleração, giroscópio, magnetômetro, roll, pitch, rumo), o **barômetro a
+25 Hz**, **todas as épocas do GPS (5 Hz)**, inclusive as rejeitadas pelo filtro (com o motivo), e o
+número de cada pacote LoRa enviado (para casar com o log do receptor). Tudo com o mesmo
+relógio (`t_ms` desde que a placa ligou).
+
+| | |
+|---|---|
+| Partição | `flog`, 6,4 MB, a partir de `0x190000` ([partitions.csv](partitions.csv)); o app fica em `0x10000` com 1,5 MB |
+| Taxa de gravação | ~3,5 KB/s (IMU 3 KB/s, barômetro 350 B/s, GPS 165 B/s) |
+| Capacidade | ~30 min no total, somando todas as ligações (cada ligação é uma sessão nova, começando em um setor novo de 4 KB) |
+| Formato | [main/flog_formato.h](main/flog_formato.h): registros binários com 1 byte de tag |
+| Código | [main/flog.c](main/flog.c); as tasks só copiam o registro para um buffer na RAM e a `flog_task` grava na flash a cada 200 ms |
+
+No display, a linha de baixo mostra `L12%` (porcentagem usada), `L--` (sem log) ou `CHEIO`.
+Se a placa for desligada de repente, perde-se no máximo ~0,2 s.
+
+### Primeiro uso (importante)
+
+O firmware **não apaga** a flash: apagar um setor leva dezenas de ms e travaria a leitura do GPS
+em voo. Por isso, **na primeira vez** (a placa pode ter dados de outro firmware nessa região) e
+depois de cada download, apague a partição no solo, no **ESP-IDF PowerShell**, com o monitor
+serial fechado (troque `COM3` pela sua porta):
+
+```
+python -m esptool --chip esp32s3 -p COM3 erase-region 0x190000 0x670000
+```
+
+No boot, o log diz quanto da partição já estava usado (`... KB ja usados por sessoes
+anteriores`). Se aparecer um valor alto logo na primeira vez, é lixo de outro firmware: apague.
+Se a partição estiver cheia, o log fica desligado (`CHEIO`) e o resto do firmware continua.
+`idf.py flash` e o botão Flash do VS Code **não** apagam o log; `idf.py erase-flash` apaga.
+
+### Baixar e ler os dados
+
+```
+python -m esptool --chip esp32s3 -p COM3 -b 921600 read-flash 0x190000 0x670000 log.bin
+python ferramentas/decodifica_log.py log.bin pasta_de_saida
+```
+
+O download leva ~1 min a 921600 baud (use `-b 460800` se falhar). O script gera `sessoes.csv`,
+`imu.csv`, `baro.csv`, `gps.csv` e `tx.csv`, com `hora_utc` quando a sessão teve GPS com hora.
+`sessoes.csv` mostra o motivo do reset de cada ligação (`BROWNOUT` indica queda de tensão).
+
+### Configuração (`main/flog.h`)
+
+`FLOG_ATIVO` (0 desliga), `FLOG_FLUSH_MS` (200), `FLOG_RING_BYTES` (8192) e
+`FLOG_APAGAR_SE_CHEIO` (1 apaga **tudo** no boot se a partição estiver cheia, com ~1 min de espera).
+
+> A gravação na flash pausa por alguns ms a execução de código que está na flash. Não medi esse
+> efeito na IMU e no GPS em hardware: confira a taxa real de leituras da IMU no log de 1 s e
+> procure `erros I2C` quando o log estiver ativo.
 
 ## Estrutura do projeto
 
@@ -287,6 +363,10 @@ Pinos internos usados: NSS 8, SCK 9, MOSI 10, MISO 11, RST 12, BUSY 13, DIO1 14.
 | [main/imu.c](main/imu.c) / [main/imu.h](main/imu.h) | `imu_task` (100 Hz): filtro complementar, rumo, altitude barométrica e estado compartilhado |
 | [main/gps_filtro.c](main/gps_filtro.c) / [main/gps_filtro.h](main/gps_filtro.h) | Filtro das leituras (camada 1: validação da qualidade) e seus limites. C puro, sem ESP-IDF |
 | [main/oled.c](main/oled.c) / [main/oled.h](main/oled.h) | Driver do SSD1306 por I2C com fonte 5x7 (21 colunas x 8 linhas) |
+| [main/flog.c](main/flog.c) / [flog.h](main/flog.h) / [flog_formato.h](main/flog_formato.h) | Log em flash (partição `flog`) e formato dos registros |
+| [partitions.csv](partitions.csv) | Tabela de partições (8 MB: app 1,5 MB + log 6,4 MB) |
+| [ferramentas/decodifica_log.py](ferramentas/decodifica_log.py) | Converte o log baixado em CSV |
+| [main/pacote.h](main/pacote.h) | Struct `pacote_t` (33 bytes) e flags; idêntico no receptor |
 | [main/lora.c](main/lora.c) / [main/lora.h](main/lora.h) | Driver do SX1262 por SPI (só transmissão) e parâmetros do rádio |
 | [main/CMakeLists.txt](main/CMakeLists.txt) | Componentes usados (UART, GPIO, I2C, SPI, timer) e avisos tratados como erro (`-Wall -Wextra -Werror`) |
 | [CMakeLists.txt](CMakeLists.txt) | Projeto com `MINIMAL_BUILD`: compila só os componentes necessários |
@@ -372,13 +452,13 @@ Para sair do monitor, use `Ctrl + ]`.
 | `Could not open COM.. Acesso negado` | A porta está aberta por outro programa (monitor serial, Arduino IDE etc.). Feche-o e grave de novo. |
 | `ClearCommError failed` no monitor | O USB desconectou (cabo, mau contato ou queda de alimentação). Reconecte e reabra o monitor. |
 | `Falha ao iniciar o display` | O I2C não encontrou o OLED. Confira se a placa é a V3 (pinos 17/18/21). |
-| `Falha ao iniciar o GY-91: ESP_ERR_NOT_FOUND` | O MPU não respondeu em `0x68`/`0x69`. Confira SDA → GPIO41, SCL → GPIO42, VIN → 3V3 e GND. |
+| `Falha ao iniciar o GY-91: ESP_ERR_NOT_FOUND` | O MPU não respondeu em `0x68`/`0x69`. Confira SDA → GPIO40, SCL → GPIO41, VIN → 3V3 e GND. |
 | `GY-91: MPU6500 (sem magnetometro)` | O módulo é um clone com MPU6500. Roll e pitch funcionam, mas não há rumo (`RUMO` vai sempre `0.0`). |
 | Roll/pitch derivando com a placa parada | A placa se mexeu durante a calibração. Reinicie com ela parada. |
 | `erros I2C!` no log da IMU | Mau contato ou fios longos no GY-91. Use fios curtos; se persistir, reduza `GY91_I2C_HZ` em [main/gy91.c](main/gy91.c) para 100000. |
 | `Falha ao iniciar o radio: ESP_ERR_NOT_FOUND` | O SX1262 não respondeu pelo SPI. Confira se a placa é a V3. |
 | Receptor não recebe nada | Os parâmetros de `lora.h` e o formato do pacote precisam ser iguais no projeto do receptor, e as duas placas precisam de antena. Teste primeiro com as placas a poucos metros. |
-| Receptor mostra `Pacote descartado` para todos os pacotes | Um dos dois ainda está com o formato antigo (binário de 21/27/31 bytes, ou o `pacote_t` de 12 bytes do projeto de teste do GY-91). Grave a versão atual (linha de texto) nas **duas** placas. |
+| Receptor mostra `Pacote descartado` para todos os pacotes | Um dos dois está com um formato antigo (linha de texto de ~85 bytes, ou o `pacote_t` de 12 bytes do projeto de teste do GY-91). Grave a versão atual (binário de 33 bytes) nas **duas** placas. |
 | Aviso de Unicode do `idf.py` | Só afeta o terminal do Windows. Ative "UTF-8 Beta" nas configurações regionais ou defina `PYTHONUTF8=1`. |
 | Editor acusa `stddef.h file not found` | O pacote `esp-clangd` vem sem os headers internos. O [.clangd](.clangd) aponta `-resource-dir` para o `esp-clang`; ajuste a versão no caminho se atualizar as ferramentas. |
 

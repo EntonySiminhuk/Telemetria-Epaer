@@ -10,8 +10,8 @@ static const char *TAG = "GY91";
 
 // I2C proprio do GY-91 (o OLED usa o I2C_NUM_0 nos GPIO17/18)
 #define GY91_I2C_PORT   I2C_NUM_1
-#define GY91_SDA        41
-#define GY91_SCL        42
+#define GY91_SDA        40
+#define GY91_SCL        41
 #define GY91_I2C_HZ     400000
 #define I2C_TIMEOUT_MS  20
 
@@ -297,6 +297,16 @@ esp_err_t gy91_init(gy91_info_t *info)
     if (!probe(0x68, 0x69, &info_atual.end_imu)) {
         ESP_LOGE(TAG, "MPU nao encontrado em 0x68/0x69 (confira SDA=GPIO%d, SCL=GPIO%d e 3V3)",
                  GY91_SDA, GY91_SCL);
+        // Diagnostico: lista tudo o que responde no barramento.
+        // Nada = fio solto, SDA/SCL trocados ou modulo sem energia.
+        int achados = 0;
+        for (uint8_t a = 0x08; a < 0x78; a++) {
+            if (i2c_master_probe(bus, a, I2C_TIMEOUT_MS) == ESP_OK) {
+                ESP_LOGW(TAG, "  dispositivo I2C respondeu em 0x%02X", a);
+                achados++;
+            }
+        }
+        ESP_LOGE(TAG, "Varredura I2C: %d dispositivo(s) no barramento do GY-91", achados);
         return ESP_ERR_NOT_FOUND;
     }
     CHECK(add_device(info_atual.end_imu, &dev_imu));
