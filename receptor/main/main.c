@@ -14,7 +14,7 @@
 
 static const char *TAG = "RX";
 
-// Imprime um resumo da recepcao a cada N pacotes validos (120 x 500 ms = 1 min)
+// Imprime um resumo da recepcao a cada N pacotes validos (120 x 220 ms = ~26 s)
 #define RESUMO_A_CADA  120
 
 // Tempo maximo de cada espera do lora_receive (so define a frequencia do laco)
@@ -31,40 +31,46 @@ static const char *TAG = "RX";
 #define FUSO_HORARIO   (-3)
 
 // ---------------------------------------------------------------------------
-// PACOTE RECEBIDO: struct binaria pacote_t de 33 bytes (pacote.h, identico ao
-// do transmissor). Aqui ele e convertido de volta para unidades normais.
+// PACOTE RECEBIDO: struct binaria pacote_t de 33 bytes, versao 2 (pacote.h,
+// identico ao do transmissor). Aqui ele e convertido de volta para unidades normais.
 //
-// SAIDA PARA O DASHBOARD (serial, 115200): continua IGUAL a de antes, uma
-// linha por pacote valido, com a qualidade do sinal como terceiro bloco:
+// SAIDA PARA O DASHBOARD (serial, 115200): as linhas TLM e EXT mantem o MESMO
+// formato da versao 1, para o dashboard continuar funcionando sem alteracao:
 //
 //   TLM:CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR - RSSI,SNR
-//   TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
+//   TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,0.0,9 - 1.4,6.6,285.0,25.30 - -48,12.5
 //
-// Os campos novos (velocidade, tensao, corrente, flags) saem em uma linha
-// separada logo depois, para nao quebrar o parser atual do dashboard:
+//   ALT     -> sempre 0.0: a altitude GPS (nivel do mar) nao e mais enviada
+//   ALT_BAR -> ALTURA SOBRE O SOLO (fusao barometro + GPS feita no transmissor)
 //
 //   EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS
-//   EXT:42,12.35,0.00,0.00,63
+//   EXT:42,12.35,0.00,0.00,191
+//
+//   TENSAO_V e CORRENTE_A -> sempre 0.00: nao sao mais enviados
+//
+// A aceleracao vai em uma linha nova, que parsers antigos ignoram:
+//
+//   ACC:CONTADOR,AX_G,AY_G,AZ_G
+//   ACC:42,0.012,-0.034,1.002
 // ---------------------------------------------------------------------------
 #define PACOTE_SEP        " - "
 #define PACOTE_DATA_ZERO  "00/00/0000 00:00:00"   // GPS ainda sem hora
 #define PACOTE_MAX        64                      // buffer de recepcao (o pacote tem 33 bytes)
 #define SAIDA_PREFIXO     "TLM:"
 #define SAIDA_EXT         "EXT:"
+#define SAIDA_ACC         "ACC:"
 
 typedef struct {
     unsigned contador;
     char     data[20];  // "DD/MM/AAAA HH:MM:SS", horario de Brasilia (zerada: GPS sem hora)
     double   lat, lon;  // graus (0 = GPS sem posicao)
-    float    alt;       // m, GPS (0 = sem posicao)
     int      sats;
+    float    vel;       // m/s sobre o solo (GPS)
     float    roll;      // graus
     float    pitch;     // graus
     float    rumo;      // graus, magnetico (0 = sem magnetometro ou GY-91 sem dados)
-    float    alt_bar;   // m, barometrica relativa ao ponto onde o transmissor ligou
-    float    vel;       // m/s sobre o solo (GPS)
-    float    tensao;    // V (0 ate o sensor ser ligado)
-    float    corrente;  // A (0 ate o sensor ser ligado)
+    float    alt;       // m, altura sobre o solo (0 = onde o transmissor ligou)
+    float    ax, ay, az; // g, aceleracao nos eixos do GY-91
     unsigned flags;     // PKT_F_*
     bool     com_posicao;
     bool     com_hora;
@@ -136,9 +142,11 @@ static decodifica_t telemetria_decodifica(const uint8_t *buf, int n, telemetria_
     if (t->com_posicao) {
         t->lat = p.lat_e7 / 1e7;
         t->lon = p.lon_e7 / 1e7;
-        t->alt = p.alt_gps_dm / 10.0f;
     }
     t->sats = (p.flags & PKT_F_GPS_VIVO) ? p.sats : 0;
+    if (p.flags & PKT_F_VEL) {
+        t->vel = p.vel_cms / 100.0f;
+    }
     if (p.flags & PKT_F_IMU) {
         t->roll = p.roll_cd / 100.0f;
         t->pitch = p.pitch_cd / 100.0f;
@@ -146,15 +154,13 @@ static decodifica_t telemetria_decodifica(const uint8_t *buf, int n, telemetria_
     if (p.flags & PKT_F_RUMO) {
         t->rumo = p.rumo_cd / 100.0f;
     }
-    if (p.flags & PKT_F_ALT_BAR) {
-        t->alt_bar = p.alt_bar_cm / 100.0f;
+    if (p.flags & PKT_F_ALT) {
+        t->alt = p.alt_dm / 10.0f;
     }
-    if (p.flags & PKT_F_VEL) {
-        t->vel = p.vel_cms / 100.0f;
-    }
-    if (p.flags & PKT_F_POTENCIA) {
-        t->tensao = p.tensao_mv / 1000.0f;
-        t->corrente = p.corrente_10ma / 100.0f;
+    if (p.flags & PKT_F_ACEL) {
+        t->ax = p.acel_x_mg / 1000.0f;
+        t->ay = p.acel_y_mg / 1000.0f;
+        t->az = p.acel_z_mg / 1000.0f;
     }
     return DEC_OK;
 }
@@ -227,12 +233,11 @@ static void telemetria_print(const telemetria_t *t, int rssi, float snr)
         if (com_posicao) {
             oled_printf(0, 2, "Lat: %.6f", t->lat);
             oled_printf(0, 3, "Lon: %.6f", t->lon);
-            // 21 colunas no pior caso: "Alt:1234 Bar:+1234.5"
-            oled_printf(0, 4, "Alt:%.0f Bar:%+.1f", t->alt, t->alt_bar);
         } else {
             oled_text(0, 3, "TX sem posicao");
-            oled_printf(0, 4, "Alt bar: %+.2f m", t->alt_bar);
         }
+        // 21 colunas no pior caso: "Alt:+1234.5 V:123.4"
+        oled_printf(0, 4, "Alt:%+.1f V:%.1f", t->alt, t->vel);
         if (com_hora) {
             // "12/11/2026 20:55:58" -> "12/11 20:55:58"
             oled_printf(0, 5, "%.5s %.8s Sat:%d", t->data, t->data + 11, t->sats);
@@ -246,11 +251,13 @@ static void telemetria_print(const telemetria_t *t, int rssi, float snr)
     }
 
 #if LOG_LEGIVEL
-    ESP_LOGI(TAG, "#%u | %s | %s | Sats: %d | Roll: %+.1f | Pitch: %+.1f | Rumo: %.1f | "
-                  "Alt bar: %+.2f m | RSSI: %d dBm | SNR: %.1f dB | Perdidos: %u",
+    ESP_LOGI(TAG, "#%u | %s | %s | Sats: %d | Vel: %.2f m/s | Roll: %+.1f | Pitch: %+.1f | "
+                  "Rumo: %.1f | Alt solo: %+.1f m | Acel: %.2f,%.2f,%.2f g | "
+                  "RSSI: %d dBm | SNR: %.1f dB | Perdidos: %u",
              t->contador, com_hora ? t->data : "sem hora",
-             com_posicao ? "com posicao" : "TX sem posicao", t->sats,
-             t->roll, t->pitch, t->rumo, t->alt_bar, rssi, snr, total.perdidos);
+             com_posicao ? "com posicao" : "TX sem posicao", t->sats, t->vel,
+             t->roll, t->pitch, t->rumo, t->alt, t->ax, t->ay, t->az,
+             rssi, snr, total.perdidos);
 #endif
 }
 
@@ -315,13 +322,17 @@ static void lora_rx_task(void *arg)
         estat_add_pacote(&total, rssi, snr);
         estat_add_pacote(&bloco, rssi, snr);
 
-        // Linha para o dashboard (mesmo formato de antes) + qualidade do sinal
+        // Linhas para o dashboard: mesmo formato da versao 1.
+        // ALT (GPS, nivel do mar) vai 0.0; ALT_BAR leva a altura sobre o solo.
         printf(SAIDA_PREFIXO "%u,%s,%.6f,%.6f,%.1f,%d" PACOTE_SEP "%.1f,%.1f,%.1f,%.2f" PACOTE_SEP "%d,%.1f\n",
-               t.contador, t.data, t.lat, t.lon, t.alt, t.sats,
+               t.contador, t.data, t.lat, t.lon, 0.0, t.sats,
                sem_menos_zero(t.roll, 10.0f), sem_menos_zero(t.pitch, 10.0f), t.rumo,
-               sem_menos_zero(t.alt_bar, 100.0f), rssi, snr);
-        // Campos novos em linha separada
-        printf(SAIDA_EXT "%u,%.2f,%.2f,%.2f,%u\n", t.contador, t.vel, t.tensao, t.corrente, t.flags);
+               sem_menos_zero(t.alt, 100.0f), rssi, snr);
+        // Tensao e corrente nao sao mais enviadas: 0.00 para manter o formato
+        printf(SAIDA_EXT "%u,%.2f,%.2f,%.2f,%u\n", t.contador, t.vel, 0.0, 0.0, t.flags);
+        // Aceleracao (linha nova)
+        printf(SAIDA_ACC "%u,%.3f,%.3f,%.3f\n", t.contador,
+               sem_menos_zero(t.ax, 1000.0f), sem_menos_zero(t.ay, 1000.0f), sem_menos_zero(t.az, 1000.0f));
 
         telemetria_print(&t, rssi, snr);
 

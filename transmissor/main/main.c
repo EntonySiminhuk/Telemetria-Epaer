@@ -14,13 +14,14 @@
 #include "gps_filtro.h"
 #include "imu.h"
 #include "pacote.h"
+#include "altitude.h"
 #include "flog.h"
 
 static const char *TAG = "GPS";
 static const char *TAG_IMU = "IMU";
 static const char *TAG_LORA = "LORA";
 
-// Intervalo entre transmissoes LoRa (5 pacotes/s; com SF7 cada pacote de 33 bytes ocupa ~72 ms no ar)
+// Intervalo entre transmissoes LoRa (~4,5 pacotes/s; com SF7 cada pacote de 33 bytes ocupa ~72 ms no ar)
 #define LORA_INTERVALO_MS  220 
 
 #define GPS_UART    UART_NUM_1
@@ -89,6 +90,12 @@ static bool oled_ok;
 static bool imu_ok;
 static int lora_ultimo_enviado = -1;  // contador do ultimo pacote enviado (-1 = nenhum)
 static bool lora_erro;
+
+// Altura sobre o solo (fusao barometro + GPS). Calculada pela lora_tx_task;
+// o display so le alt_solo_m / alt_solo_ok.
+static altitude_t alt_fusao;
+static volatile float alt_solo_m;
+static volatile bool alt_solo_ok;
 
 // ---------------------------------------------------------------------------
 // FORMATO DE SAIDA: gps_print() define o que aparece no terminal;
@@ -240,7 +247,11 @@ static void tela_imu(void)
         oled_text(0, 4, "Rumo :      --");
     }
     if (imu.tem_baro) {
-        oled_printf(0, 5, "Alt rel: %+.2f m", imu.alt_rel_m);
+        if (alt_solo_ok) {
+            oled_printf(0, 5, "Alt solo: %+.1f m", alt_solo_m);
+        } else {
+            oled_printf(0, 5, "Alt rel: %+.2f m", imu.alt_rel_m);
+        }
         oled_printf(0, 6, "%.2f hPa  %.1f C", imu.pressao_pa / 100.0f, imu.temp_c);
     } else {
         oled_text(0, 5, "Barometro: --");
@@ -763,6 +774,9 @@ static void lora_tx_task(void *arg)
 {
     uint16_t contador = 0;
     TickType_t ultimo_envio = xTaskGetTickCount();
+    TickType_t tick_gps_usado = 0;           // ultima leitura do GPS que entrou na fusao
+    TickType_t tick_alt_ant = ultimo_envio;  // para o dt da fusao
+    altitude_init(&alt_fusao);
 
     while (1) {
         xTaskDelayUntil(&ultimo_envio, pdMS_TO_TICKS(LORA_INTERVALO_MS));
@@ -796,6 +810,22 @@ static void lora_tx_task(void *arg)
         imu_estado_t imu = {0};
         const bool com_atitude = imu_ok && imu_obter(&imu);
 
+        // ---- Altura sobre o solo: fusao barometro + GPS (altitude.h) ----
+        // So entra no filtro uma leitura do GPS que ainda nao foi usada
+        const bool gps_novo = com_posicao && aceito.tick != tick_gps_usado;
+        if (gps_novo) {
+            tick_gps_usado = aceito.tick;
+        }
+        const float dt = pdTICKS_TO_MS(agora - tick_alt_ant) / 1000.0f;
+        tick_alt_ant = agora;
+        bool alt_ok;
+        const float alt = altitude_atualizar(&alt_fusao, dt,
+                                             com_atitude && imu.tem_alt_rel, imu.alt_rel_m,
+                                             gps_novo, aceito.l.alt, aceito.l.sats, aceito.l.vdop,
+                                             aceito.l.erro_alt, &alt_ok);
+        alt_solo_m = alt;
+        alt_solo_ok = alt_ok;
+
         // ---- Monta o pacote binario (campos sem dado vao zerados, com a flag apagada) ----
         const bool gps_vivo = ultimo.tick != 0 && (agora - ultimo.tick) <= idade_max;
         const gps_leitura_t *g = com_posicao ? &aceito.l : &ultimo.l;
@@ -813,7 +843,6 @@ static void lora_tx_task(void *arg)
             p.flags |= PKT_F_POSICAO;
             p.lat_e7 = (int32_t)llround(g->lat * 1e7);
             p.lon_e7 = (int32_t)llround(g->lon * 1e7);
-            p.alt_gps_dm = sat_i16(g->alt * 10.0f);
             if (g->vel_ms >= 0) {
                 p.flags |= PKT_F_VEL;
                 p.vel_cms = sat_u16(g->vel_ms * 100.0f);
@@ -828,23 +857,31 @@ static void lora_tx_task(void *arg)
                 const uint16_t rumo_cd = sat_u16(fmodf(imu.rumo, 360.0f) * 100.0f);
                 p.rumo_cd = (rumo_cd >= 36000) ? 0 : rumo_cd;   // 359.999 arredonda para 360.00
             }
-            if (imu.tem_alt_rel) {
-                p.flags |= PKT_F_ALT_BAR;
-                p.alt_bar_cm = sat_i16(imu.alt_rel_m * 100.0f);
-            }
+            // Aceleracao: ultima amostra do MPU (lido a 100 Hz)
+            p.flags |= PKT_F_ACEL;
+            p.acel_x_mg = sat_i16(imu.ax * 1000.0f);
+            p.acel_y_mg = sat_i16(imu.ay * 1000.0f);
+            p.acel_z_mg = sat_i16(imu.az * 1000.0f);
         }
-        // tensao_mv e corrente_10ma ficam em 0 e PKT_F_POTENCIA apagada ate ligar o sensor
+        if (alt_ok) {
+            p.flags |= PKT_F_ALT;
+            p.alt_dm = sat_i16(alt * 10.0f);
+        }
 
         esp_err_t err = lora_send((const uint8_t *)&p, sizeof(p));
         if (err == ESP_OK) {
             lora_ultimo_enviado = contador;
             flog_tx(p.seq);
-            ESP_LOGI(TAG_LORA, "#%u enviado (%u bytes, %s%s) lat=%.6f lon=%.6f alt=%.1f vel=%.1f m/s "
-                               "roll=%.1f pitch=%.1f rumo=%.0f altbar=%.2f sats=%u flags=0x%02X",
+            ESP_LOGI(TAG_LORA, "#%u enviado (%u bytes, %s%s) lat=%.6f lon=%.6f vel=%.1f m/s "
+                               "roll=%.1f pitch=%.1f rumo=%.0f alt=%.1f m (baro %.2f, deriva %.2f%s) "
+                               "acel=%.2f,%.2f,%.2f g sats=%u flags=0x%02X",
                      contador, (unsigned)sizeof(p), com_posicao ? "" : "sem posicao: ", estado,
-                     p.lat_e7 / 1e7, p.lon_e7 / 1e7, p.alt_gps_dm / 10.0, p.vel_cms / 100.0,
+                     p.lat_e7 / 1e7, p.lon_e7 / 1e7, p.vel_cms / 100.0,
                      p.roll_cd / 100.0, p.pitch_cd / 100.0, p.rumo_cd / 100.0,
-                     p.alt_bar_cm / 100.0, p.sats, p.flags);
+                     p.alt_dm / 10.0, imu.alt_rel_m, alt_fusao.deriva,
+                     alt_fusao.ref_pronta ? "" : ", medindo o solo pelo GPS",
+                     p.acel_x_mg / 1000.0, p.acel_y_mg / 1000.0, p.acel_z_mg / 1000.0,
+                     p.sats, p.flags);
         } else {
             ESP_LOGW(TAG_LORA, "Falha ao enviar pacote #%u: %s", contador, esp_err_to_name(err));
         }
