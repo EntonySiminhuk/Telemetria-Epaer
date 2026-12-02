@@ -494,6 +494,22 @@ aws lambda update-function-url-config --function-name epaer-api --cors file://nu
 A mudança leva de 1 a 2 minutos para valer. Antes disso, a API ainda pode responder com a
 regra antiga.
 
+### Tempo e memória da Lambda
+
+A `epaer-api` roda com **512 MB e limite de 15 s**. Com o padrão da AWS (128 MB e 3 s), abrir
+um voo inteiro de uma vez estourava o tempo: 2674 pontos levavam mais de 3 s, e a URL da
+função respondia **502**, mostrado no dashboard como "a API respondeu 502". Na Lambda, a CPU
+cresce junto com a memória; com 512 MB, o mesmo voo carrega em cerca de 2 s. Ao vivo o
+problema não aparecia, porque cada pedido traz só os poucos pontos novos.
+
+Se criar a função de novo, aplique a configuração:
+
+```powershell
+aws lambda update-function-configuration --function-name epaer-api --timeout 15 --memory-size 512 --profile utfpr-projeto --region us-east-2
+```
+
+O custo continua dentro do nível gratuito: cada pedido usa menos de 3 s.
+
 ## Partes
 
 1. ~~Estrutura, dados e cartões com os valores atuais~~
