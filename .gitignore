@@ -1,0 +1,8 @@
+# Pacotes pendentes e estado local da ponte da serial (nuvem/ponte_serial.py)
+dados_ponte/
+
+# Certificado e chave privada do AWS IoT: NUNCA versionar
+certificados/
+*.pem
+*.pem.crt
+*.pem.key

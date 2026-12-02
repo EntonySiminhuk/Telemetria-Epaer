@@ -5,9 +5,9 @@ aeromodelo lida da AWS. Não guarda nenhuma chave da AWS: só chama a URL públi
 `epaer-api`, que apenas lê a tabela.
 
 ```
-Receptor --MQTT--> IoT Core (epaer/telemetria) --regra--> DynamoDB (epaer-telemetria)
-                                                               ^
-Esta página --a cada 1 s, só os pontos novos--> Lambda epaer-api
+Receptor --USB--> ponte_serial.py (PC) --HTTPS--> IoT Core (epaer/telemetria) --regra--> DynamoDB (epaer-telemetria)
+                                                                                              ^
+Esta página --a cada 1 s, só os pontos novos--> Lambda epaer-api -----------------------------+
 ```
 
 **Online:** https://main.dw0xmioifo49q.amplifyapp.com (AWS Amplify Hosting, us-east-2). Veja
@@ -113,21 +113,80 @@ O receptor imprime cada pacote em 3 linhas na serial USB (`TLM:`, `EXT:` e `ACC:
 Receptor --USB serial--> ponte_serial.py (PC) --internet--> IoT Core --> DynamoDB --> dashboard
 ```
 
-Como o simulador, ela usa o login da AWS CLI do **Windows** (`aws login --profile utfpr-projeto`) e
-roda pelo PowerShell, na pasta raiz do repositório.
+Ela envia de um destes dois jeitos, escolhido sozinho:
+
+| Jeito | Quando | Login |
+|---|---|---|
+| **MQTT com certificado do AWS IoT** (porta 443, QoS 1) | Há arquivos em `certificados/`, na raiz do repositório | Nenhum. O certificado vale até 2049 e só pode o que a policy dele permite |
+| **HTTPS** (`boto3`, `iot-data.publish`) | Sem certificado, ou com `--https` | `aws login --profile utfpr-projeto`, que vence a cada 12 h |
+
+Com MQTT, os pacotes saem em lotes de até 50 e o IoT Core confirma cada um (PUBACK). Assim a fila
+pendente esvazia bem mais rápido que pelo HTTPS, que envia um pedido por pacote.
+
+### Certificado do AWS IoT (MQTT)
+
+1. No console do **IoT Core** (us-east-2), em *Segurança → Certificados*, crie o certificado e baixe
+   os arquivos `…-certificate.pem.crt`, `…-private.pem.key` e `AmazonRootCA1.pem`.
+2. Copie esses três arquivos para a pasta **`certificados/`**, na raiz do repositório. A pasta está
+   no `.gitignore`: **a chave privada nunca pode ir para o git**. Se ela vazar, desative o certificado no console.
+3. No console, deixe o certificado **Ativo** e anexe a ele uma **policy** que permita conectar com o
+   client id `epaer-estacao-solo` (o padrão da ponte) e publicar no tópico `epaer/telemetria`. A policy
+   do projeto é a `epaer-estacao-policy`; ela precisa ter pelo menos isto:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       { "Effect": "Allow", "Action": "iot:Connect",
+         "Resource": "arn:aws:iot:us-east-2:189761005183:client/epaer-estacao-solo" },
+       { "Effect": "Allow", "Action": "iot:Publish",
+         "Resource": "arn:aws:iot:us-east-2:189761005183:topic/epaer/telemetria" }
+     ]
+   }
+   ```
+
+   Se a policy usar outro client id, rode a ponte com `--client-id <nome>`.
+
+Se a policy não permite a conexão, o IoT Core aceita o certificado e logo fecha a conexão. A ponte
+mostra `AWS_ERROR_MQTT_UNEXPECTED_HANGUP` e guarda os pacotes no disco. Confira se o certificado
+está ativo, se a policy está anexada **a esse certificado** e se o client id e o tópico batem.
+
+O certificado só publica telemetria. Ajustar a regra do IoT (`ajustar_regra_iot.py`, abaixo) e
+publicar o dashboard continuam precisando do `aws login`.
+
+### Uso no dia a dia: `Iniciar_Ponte.bat`
+
+1. Dê dois cliques em **`Iniciar_Ponte.bat`**, na raiz do repositório.
+2. Ligue o receptor no USB, antes ou depois. A ponte acha a porta COM sozinha e começa a publicar.
+3. Para parar, use **Ctrl+C** ou feche a janela.
+
+O `.bat` confere se o `uv` está instalado. Com o certificado em `certificados/`, começa direto.
+Sem certificado, se o login da AWS tiver vencido, abre o `aws login` no navegador antes de começar.
+Sem certificado, sem AWS CLI ou sem internet, a ponte abre do mesmo jeito e guarda os pacotes no disco. O que vem depois do nome do `.bat` é repassado à ponte
+(`Iniciar_Ponte.bat --prefixo teste-`).
+
+Pelo PowerShell, na pasta raiz do repositório, o mesmo comando é:
 
 ```powershell
-uv run nuvem/ponte_serial.py --listar-portas
-uv run nuvem/ponte_serial.py --porta COM10
+uv run nuvem/ponte_serial.py
 ```
 
-A primeira linha mostra qual porta COM é o receptor. A segunda começa a publicar; **Ctrl+C**
-para. A porta não pode estar aberta ao mesmo tempo no `idf.py monitor`, no PuTTY ou na IDE.
+**Como ela acha o receptor.** A ponte escuta cada porta USB por até 4 s. Uma porta que imprime
+`TLM:`/`EXT:`/`ACC:` ou o log `RX:` é o receptor. Uma que imprime `CSV,` ou os logs `GPS:`/`IMU:`/`FLOG:`
+é o transmissor e fica de fora até ser desligada. Um receptor ligado com o transmissor desligado não
+imprime nada: se ele for a única placa USB (conversor CP210x, CH340, FTDI ou USB da Espressif), é
+escolhido assim mesmo. Uma porta aberta no `idf.py monitor`, no PuTTY ou na IDE aparece como "não
+abriu" e é tentada de novo a cada 2 s.
+
+**Cabo solto ou receptor reiniciado:** a ponte avisa e volta a procurar o receptor sozinha, sem
+fechar. O nome do voo continua o mesmo, enquanto o contador seguir em frente.
 
 | Opção | Para quê |
 |---|---|
-| `--porta COM10` | Ler o receptor ao vivo |
-| `--salvar captura.txt` | Junto com `--porta`: grava também as linhas recebidas, para reenviar ou analisar depois |
+| (nenhuma) | Ler o receptor ao vivo, achando a porta sozinha |
+| `--porta COM10` | Ler sempre a mesma porta (também volta sozinha se o cabo sair) |
+| `--listar-portas` | Mostrar as portas seriais e sair |
+| `--salvar captura.txt` | Ao vivo: grava também as linhas recebidas, para reenviar ou analisar depois |
 | `--arquivo captura.txt` | Reenviar uma captura da serial, no ritmo do receptor (`--ritmo`, padrão 4,5 pacotes/s) |
 | `--voo nome` | Escolher o nome do voo. Sem isso, o nome é a data e hora do GPS no primeiro pacote (`2026-12-02_16h01`); sem hora do GPS, a do computador |
 | `--prefixo teste-` | Prefixo do nome automático (`teste-2026-12-02_16h01`) |
@@ -142,9 +201,52 @@ O que ela faz sozinha:
 - **Transmissor reiniciado** (o contador volta para trás): abre um voo novo (`…_r1`), porque o zero
   da altura mudou. A volta de 65535 para 0 não conta como reinício.
 - **Firmware sem a linha `ACC:`** (versão 1): publica sem aceleração.
-- **Internet lenta:** a leitura da serial nunca espera o envio. Os pacotes ficam numa fila e são
-  enviados em ordem; se um envio falhar, ela tenta de novo 3 vezes. A cada 5 s mostra quantos
-  pacotes leu, publicou e tem na fila. No teste, a fila não passou de 1 pacote a 4,5 pacotes/s.
+- **Ponte reaberta no meio do voo** (até 15 min depois): continua o mesmo voo, se o contador
+  seguiu em frente. O último voo fica em `dados_ponte/estado.json`.
+- **Uma ponte por vez:** uma segunda janela avisa que já há outra rodando e fecha.
+- A cada 5 s mostra se está online, quantos pacotes leu e publicou e quantos estão pendentes no disco.
+
+### Sem internet: `dados_ponte/pendentes.jsonl`
+
+A leitura da serial nunca espera o envio. Com internet, os pacotes saem direto da memória, em
+ordem. **No primeiro envio que falha** (sem rede, login vencido, policy recusando o certificado), a ponte
+avisa `Sem conexao com a AWS` e passa a gravar cada pacote em `dados_ponte/pendentes.jsonl`, na raiz
+do repositório. É um JSON por linha, no mesmo formato publicado. Ela tenta de novo a cada 2, 4, 8
+e depois 15 s. Quando um envio funciona, avisa `Conexao com a AWS de volta`, envia o arquivo inteiro
+em ordem e só depois os pacotes novos.
+
+| Situação | O que acontece |
+|---|---|
+| Internet cai e volta com a ponte aberta | Nada se perde. Os pacotes do período chegam depois, em ordem |
+| Ponte fechada (Ctrl+C ou janela) sem internet | O que estava na memória vai para o arquivo. Na próxima vez que a ponte abrir, envia os pendentes antes dos novos |
+| PC desligado ou travado sem internet | Entre tentativas, os pacotes vão para o disco a cada 0,2 s. Durante uma tentativa de envio (até ~10 s, se a rede está conectada mas sem internet), os que chegam ficam só na memória: são esses que se perdem. Uma última linha cortada é descartada ao abrir |
+| Tudo enviado | `pendentes.jsonl` e `pendentes.pos` são apagados |
+
+`pendentes.pos` guarda até onde o arquivo já foi enviado, então nada é enviado duas vezes por causa
+de uma reabertura. A pasta `dados_ponte/` está no `.gitignore`.
+
+**Sem conflito no DynamoDB.** Cada pacote sai com o campo `ts`: a hora, em ms, em que ele chegou no
+PC, sempre crescente. A chave da tabela é (`voo`, `ts`), então:
+
+- reenviar o mesmo pacote (por exemplo, o envio deu timeout mas tinha chegado) **sobrescreve o
+  mesmo item**, em vez de duplicar;
+- um pacote enviado atrasado entra **na hora certa** do voo, e não na hora em que a internet
+  voltou. Como tudo é enviado em ordem, o dashboard ao vivo recebe os atrasados normalmente.
+
+Para isso a **regra do IoT** precisa usar o `ts` do pacote em vez de `timestamp()` (hora de chegada
+na AWS). O script abaixo mostra o SQL atual e o novo, e só grava com `--aplicar`:
+
+```powershell
+uv run nuvem/ajustar_regra_iot.py
+uv run nuvem/ajustar_regra_iot.py --aplicar
+```
+
+O SQL novo usa `CASE isUndefined(ts) WHEN true THEN timestamp() ELSE ts END AS ts`, então o
+simulador e quem publicar sem `ts` continuam com a hora de chegada. **Sem esse ajuste a ponte funciona
+igual**, mas um pacote reenviado vira um item duplicado e os atrasados ficam com a hora do reenvio.
+
+A hora do `ts` vem do relógio do PC (o Windows acerta pela internet). O cartão "Último pacote" do
+dashboard compara essa hora com o relógio de quem abre a página.
 
 **Exemplo: teste do GPS parado** (`InformacoesGPSParado.txt`, na raiz do repositório, capturado
 em 02/12/2026 com o avião parado, sem voo):
