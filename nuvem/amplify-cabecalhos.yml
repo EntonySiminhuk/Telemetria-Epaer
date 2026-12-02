@@ -1,0 +1,16 @@
+# Cabecalhos HTTP que o AWS Amplify Hosting manda junto com os arquivos do dashboard.
+# Aplicado no app pelo script publicar_dashboard.ps1 (aws amplify update-app --custom-headers).
+#
+# Cache-Control: no-cache -> o navegador confere com o servidor antes de usar uma copia
+#   guardada. Sem isso, depois de uma atualizacao quem ja abriu a pagina continuaria com os .js
+#   antigos. (Testado: o Amplify responde 200 em vez de 304, entao a pagina e baixada de novo a
+#   cada carregamento; sao ~100 KB, sem impacto pratico.)
+# X-Content-Type-Options: nosniff -> o navegador respeita o tipo informado (um .js tem de vir
+#   como JavaScript), uma protecao basica.
+customHeaders:
+  - pattern: '**'
+    headers:
+      - key: 'Cache-Control'
+        value: 'no-cache'
+      - key: 'X-Content-Type-Options'
+        value: 'nosniff'
