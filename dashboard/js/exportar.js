@@ -7,7 +7,7 @@
 // Um campo sem dado (flag desligada) sai VAZIO, nao zero, para nao virar um zero falso na
 // analise. A coluna `flags` vai junto para quem quiser conferir.
 
-import { FLAGS, temFlag } from "./dados.js";
+import { aceleracao, altSolo, FLAGS, temFlag } from "./dados.js";
 
 // [cabecalho, funcao que devolve o valor (numero, texto ou null), casas decimais]
 const COLUNAS = [
@@ -18,13 +18,16 @@ const COLUNAS = [
   ["data_gps", (p) => (temFlag(p, FLAGS.GPS_VIVO) && p.data && !p.data.startsWith("00/") ? p.data : null), null],
   ["lat", (p) => (temFlag(p, FLAGS.POSICAO) ? p.lat : null), 6],
   ["lon", (p) => (temFlag(p, FLAGS.POSICAO) ? p.lon : null), 6],
-  ["alt_gps_m", (p) => (temFlag(p, FLAGS.POSICAO) ? p.alt : null), 1],
   ["sats", (p) => (temFlag(p, FLAGS.GPS_VIVO) ? p.sats : null), 0],
-  ["alt_bar_m", (p) => (temFlag(p, FLAGS.ALT_BAR) ? p.alt_bar : null), 2],
+  ["alt_solo_m", (p) => altSolo(p), 2],
   ["vel_ms", (p) => (temFlag(p, FLAGS.VEL) ? p.vel : null), 2],
   ["roll_graus", (p) => (temFlag(p, FLAGS.IMU) ? p.roll : null), 1],
   ["pitch_graus", (p) => (temFlag(p, FLAGS.IMU) ? p.pitch : null), 1],
   ["rumo_mag_graus", (p) => (temFlag(p, FLAGS.RUMO) ? p.rumo : null), 1],
+  ["ax_g", (p) => aceleracao(p)?.ax ?? null, 3],
+  ["ay_g", (p) => aceleracao(p)?.ay ?? null, 3],
+  ["az_g", (p) => aceleracao(p)?.az ?? null, 3],
+  ["carga_g", (p) => aceleracao(p)?.carga ?? null, 3],
   ["rssi_dbm", (p) => p.rssi, 0],
   ["snr_db", (p) => p.snr, 1],
   ["flags", (p) => p.flags, 0],

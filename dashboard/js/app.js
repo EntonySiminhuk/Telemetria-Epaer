@@ -1,7 +1,7 @@
 // Liga a camada de dados (dados.js) aos elementos da pagina.
 
 import { AO_VIVO_S, LISTA_VOOS_MS, PARADO_S } from "./config.js";
-import { FLAGS, listarVoos, Monitor, relogio, temFlag } from "./dados.js";
+import { aceleracao, altSolo, FLAGS, listarVoos, Monitor, relogio, temFlag } from "./dados.js";
 import { Replay } from "./replay.js";
 import { baixarCsv } from "./exportar.js";
 import { MapaVoo } from "./mapa.js";
@@ -70,12 +70,12 @@ function texto(id, valor) {
 function renderizarCartoes(voo) {
   const p = voo?.ultimo;
   if (!p) {
-    for (const id of ["v-alt-bar", "v-vel", "v-roll", "v-pitch", "v-rumo", "v-sats", "v-tempo-voo", "v-rssi",
+    for (const id of ["v-alt", "v-vel", "v-roll", "v-pitch", "v-rumo", "v-sats", "v-carga", "v-rssi",
       "d-vel", "d-atitude", "d-gps", "d-sinal", "d-pacotes", "d-ultimo"]) {
       texto(id, "—");
     }
-    texto("u-tempo-voo", "");
-    texto("d-tempo-voo", "Desde o primeiro pacote");
+    texto("d-alt", "0 = onde o transmissor ligou");
+    texto("d-carga", "Parado e nivelado ≈ 1 g");
     texto("v-recebidos", voo ? "0" : "—");
     return;
   }
@@ -83,8 +83,9 @@ function renderizarCartoes(voo) {
   const posicao = temFlag(p, FLAGS.POSICAO);
   const gpsVivo = temFlag(p, FLAGS.GPS_VIVO);
 
-  texto("v-alt-bar", temFlag(p, FLAGS.ALT_BAR) ? num(p.alt_bar, 1) : "—");
-  texto("d-alt-bar", posicao ? `GPS: ${num(p.alt, 0)} m acima do mar` : "GPS: sem posição");
+  const alt = altSolo(p);
+  texto("v-alt", alt !== null ? num(alt, 1) : "—");
+  texto("d-alt", voo.altMax !== null ? `Máx. no voo: ${num(voo.altMax, 1)} m` : "Sem dado de altura");
 
   const temVel = temFlag(p, FLAGS.VEL);
   texto("v-vel", temVel ? num(p.vel, 1) : "—");
@@ -103,15 +104,13 @@ function renderizarCartoes(voo) {
     texto("d-gps", gpsVivo ? "Sem posição aprovada" : "GPS sem dados");
   }
 
-  // Tempo de voo: do primeiro pacote do voo ate este ("2:25" min:s, ou "1:02:05" h:min:s)
-  const primeiro = voo.pontos[0];
-  const duracao = Math.max(0, Math.floor((p.ts - primeiro.ts) / 1000));
-  const h = Math.floor(duracao / 3600);
-  const m = Math.floor((duracao % 3600) / 60);
-  const s = String(duracao % 60).padStart(2, "0");
-  texto("v-tempo-voo", h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`);
-  texto("u-tempo-voo", h ? "h:min:s" : "min:s");
-  texto("d-tempo-voo", `Início: ${hora(primeiro.ts)}`);
+  // Carga em g = modulo da aceleracao (parado ~1 g; curvas e manobras aumentam)
+  const acc = aceleracao(p);
+  texto("v-carga", acc ? num(acc.carga, 2) : "—");
+  texto("d-carga", acc
+    ? `X ${comSinal(acc.ax, 2)} · Y ${comSinal(acc.ay, 2)} · Z ${comSinal(acc.az, 2)} g`
+      + `\nMáx. no voo: ${num(voo.cargaMax, 2)} g`
+    : "Sem dado de aceleração");
 
   texto("v-rssi", Number.isFinite(p.rssi) ? String(p.rssi) : "—");
   texto("d-sinal", Number.isFinite(p.snr) ? `SNR ${num(p.snr, 1)} dB` : "—");
@@ -121,13 +120,23 @@ function renderizarCartoes(voo) {
   if (voo.reinicios) {
     pacotes += ` · TX reiniciou ${voo.reinicios}×`;
   }
+  const taxa = voo.taxa;
+  if (taxa !== null) {
+    pacotes += `\n${num(taxa, 1)} pacotes/s (últimos 10 s)`;
+  }
   texto("d-pacotes", pacotes);
 
   // p.data vem como "DD/MM/AAAA HH:MM:SS"; no cartao basta "DD/MM HH:MM:SS"
   const seq = Number.isInteger(p.seq) ? `Pacote #${p.seq}` : "Pacote sem contador";
   const comHoraGps = typeof p.data === "string" && p.data.length >= 19 && !p.data.startsWith("00/");
   const quando = comHoraGps ? `GPS: ${p.data.slice(0, 5)} ${p.data.slice(11)}` : `Recebido: ${hora(p.ts)}`;
-  texto("d-ultimo", `${seq}\n${quando}`);
+  // Tempo de voo: do primeiro pacote do voo ate este ("2:25", ou "1:02:05" acima de 1 h)
+  const duracao = Math.max(0, Math.floor((p.ts - voo.pontos[0].ts) / 1000));
+  const h = Math.floor(duracao / 3600);
+  const m = Math.floor((duracao % 3600) / 60);
+  const s = String(duracao % 60).padStart(2, "0");
+  const tempoVoo = h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+  texto("d-ultimo", `${seq} · ${quando}\nTempo de voo: ${tempoVoo}`);
 }
 
 // ---------------------------------------------------------------------------

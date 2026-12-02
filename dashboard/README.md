@@ -13,6 +13,38 @@ Esta página --a cada 1 s, só os pontos novos--> Lambda epaer-api
 **Online:** https://main.dw0xmioifo49q.amplifyapp.com (AWS Amplify Hosting, us-east-2). Veja
 [Publicar online](#publicar-online-aws-amplify) para atualizar a página publicada.
 
+## Dados que a página lê (pacote versão 2)
+
+O formato completo, com a origem de cada campo nas linhas `TLM:`, `EXT:` e `ACC:` do receptor,
+está em [DADOS_PARA_DASHBOARD.md](../DADOS_PARA_DASHBOARD.md). Cada mensagem no tópico
+`epaer/telemetria` é um JSON por pacote, e o receptor real manda **~4,5 pacotes por segundo**:
+
+```json
+{
+  "voo": "2026-12-02_16h01", "seq": 2186, "data": "02/12/2026 16:01:47",
+  "lat": -26.197828, "lon": -52.691675, "sats": 7, "vel": 1.25,
+  "roll": -11.7, "pitch": 25.0, "rumo": 20.0, "alt_solo": -2.40,
+  "ax": -0.133, "ay": -0.182, "az": 0.947,
+  "flags": 191, "rssi": -59, "snr": 12.2
+}
+```
+
+| Bit de `flags` | Valor | Campo válido | No dashboard |
+|---|---|---|---|
+| 0 | 1 | `lat`, `lon` | mapa, distância até a estação |
+| 1 | 2 | `data`, `sats` | cartão GPS, hora do último pacote |
+| 2 | 4 | `roll`, `pitch` | cartão e horizonte artificial, gráfico |
+| 3 | 8 | `rumo` | cartão e bússola |
+| 4 | 16 | `alt_solo` (altura sobre o solo, 0 = chão) | cartão, cor da trajetória, gráfico |
+| 5 | 32 | `vel` | cartão e gráfico |
+| 6 | 64 | — sem uso (era a bateria na versão 1) | ignorado |
+| 7 | 128 | `ax`, `ay`, `az` (g) | cartão de carga, gráficos de aceleração |
+
+Um campo sem o bit em `flags` aparece como `—` e interrompe a linha dos gráficos, em vez de
+virar um zero falso. **Voos antigos (versão 1)** continuam abrindo: a altura vem do campo antigo
+`alt_bar` (o mesmo dado, com outro nome), e as partes de aceleração mostram "Sem dados de
+aceleração neste voo".
+
 ## Rodar no computador
 
 A página não abre com dois cliques no `index.html`: o navegador bloqueia os módulos
@@ -54,7 +86,8 @@ para o Windows automaticamente. Para parar o servidor, use `Ctrl+C` no terminal.
 
 ### Voo simulado (para testar sem o avião)
 
-O simulador publica no IoT Core no mesmo formato do receptor, 2 pacotes por segundo. Ele usa
+O simulador publica no IoT Core o JSON da versão 2, a ~4,5 pacotes por segundo, com altura,
+aceleração (a carga sobe para ~1,1 g nas curvas) e ~3% de pacotes perdidos. Ele usa
 o login da AWS CLI, que está configurado no **Windows**: rode-o pelo PowerShell, em outro
 terminal, a partir da pasta raiz do repositório.
 
@@ -91,9 +124,22 @@ dois e fazer o `aws login` também dentro do WSL.
   **"Selecione um voo"** e não carrega nenhum voo até você escolher um na lista. Marcando
   **Seguir o voo mais recente** (desmarcado por padrão), a página carrega o voo mais novo e
   troca sozinha quando um voo novo aparece; escolher um voo na lista desmarca essa opção.
-- **Cartões:** 8 valores do último pacote (altitude, velocidade, atitude, GPS, tempo de voo,
-  sinal LoRa, pacotes e último pacote), em 2 fileiras de 4 em tela larga, 2 por linha no
-  tablet e 1 no celular. **Tempo de voo** é o tempo desde o primeiro pacote do voo.
+- **Cartões:** 8 valores do último pacote, em 2 fileiras de 4 em tela larga, 2 por linha no
+  tablet e 1 no celular:
+
+  | Cartão | Valor | Detalhe |
+  |---|---|---|
+  | Altura sobre o solo | `alt_solo` (m) | máxima do voo |
+  | Velocidade | `vel` (m/s) | em km/h |
+  | Atitude | `roll`, `pitch`, `rumo` | sentido dos sinais |
+  | GPS | `sats` | latitude e longitude |
+  | Carga (aceleração) | √(ax² + ay² + az²), em g | X, Y e Z, e a carga máxima do voo |
+  | Sinal LoRa | `rssi` (dBm) | `snr` |
+  | Pacotes | recebidos | perdidos (%) e pacotes/s nos últimos 10 s |
+  | Último pacote | há quanto tempo chegou | contador, hora do GPS e tempo de voo |
+
+  A **carga** é o módulo da aceleração: ~1 g parado ou em voo reto e nivelado, mais que isso
+  em curvas e manobras (numa curva coordenada inclinada a 25°, ~1,10 g).
 - **Textos:** tamanho base de 16 px. Nenhum texto fica abaixo de ~14 px, incluindo os eixos
   dos gráficos (13 px) e os números dos instrumentos.
 - **Pontos novos:** a cada 1 s a página pede `?voo=<id>&desde=<ts do último ponto>`.
@@ -111,7 +157,7 @@ dois e fazer o `aws login` também dentro do WSL.
 - Biblioteca **Leaflet 1.9.4**, carregada de um CDN com versão fixa. Os blocos do mapa
   vêm da internet: **Satélite** (Esri) ou **Mapa** (OpenStreetMap), escolhidos no botão de
   camadas. A página lembra a escolha.
-- A trajetória é colorida pela **altitude barométrica**, em faixas fixas (`FAIXAS_ALT` em
+- A trajetória é colorida pela **altura sobre o solo**, em faixas fixas (`FAIXAS_ALT` em
   [js/mapa.js](js/mapa.js)): azul perto do chão, até vermelho acima de 150 m. Com faixas
   fixas, um ponto novo nunca obriga a redesenhar o resto do voo.
 - Só entram pontos com posição aprovada pelo GPS (flag `POSICAO`). Se a posição sumir por
@@ -162,14 +208,17 @@ Feitos com **Chart.js 4.4.7**, carregado de um CDN com versão fixa e hash de in
 
 | Gráfico | Séries |
 |---|---|
-| Altitude (m) | Barométrica e GPS relativa à partida (altitude GPS menos a do primeiro ponto com posição) |
+| Altura sobre o solo (m) | `alt_solo` (0 = chão, onde o transmissor ligou) |
 | Velocidade sobre o solo (m/s) | Velocidade do GPS |
 | Roll e pitch (°) | Roll e pitch do GY-91 |
+| Aceleração por eixo (g) | X (para a frente), Y (para a esquerda) e Z (para cima) |
+| Carga (g) | Módulo da aceleração, com a linha de referência em 1 g (parado / voo nivelado) |
 | Sinal recebido, RSSI (dBm) | RSSI, com a linha da sensibilidade do SF7 (−123 dBm) |
 | Relação sinal/ruído, SNR (dB) | SNR, com a linha do limite de demodulação do SF7 (−7,5 dB) |
 
-A bateria (tensão e corrente) saiu do projeto: não há cartão, gráfico nem coluna no CSV para ela.
-O bit `POTENCIA` de `flags` continua no `pacote.h`, mas o dashboard o ignora.
+A versão 2 do pacote não manda mais a altitude GPS (acima do nível do mar), a altitude
+barométrica pura nem a bateria (tensão e corrente): não há cartão, gráfico nem coluna no CSV
+para elas.
 
 - **Eixo x:** tempo desde o primeiro pacote do voo (`T+ m:ss`).
 - **Mostrar:** voo inteiro ou só os últimos 5 min, 2 min ou 30 s. A escolha vale para todos
@@ -184,14 +233,16 @@ Decisões de visualização (seguindo um guia de gráficos):
 
 - **Um gráfico por grandeza.** RSSI (dBm) e SNR (dB) ficam separados: dois eixos verticais
   no mesmo gráfico sugerem relações que não existem.
-- **Cores fixas por série:** azul para a primeira e laranja para a segunda, com tons próprios
-  no tema claro e no escuro (variáveis `--serie-1` e `--serie-2` em `estilo.css`). As duas cores
-  foram validadas contra o fundo dos cartões quanto a contraste e daltonismo.
-- **Duas séries:** legenda em cima e nome curto no fim de cada linha. Os textos usam as cores
-  de texto da página, nunca a cor da série.
+- **Cores fixas por série:** azul, laranja e verde, nessa ordem, com tons próprios no tema claro
+  e no escuro (variáveis `--serie-1` a `--serie-3` em `estilo.css`). As três foram validadas
+  contra o fundo dos cartões quanto a daltonismo. No tema claro o verde fica um pouco abaixo do
+  contraste ideal (2,82:1), o que é compensado pelo nome no fim da linha e pela tabela.
+- **Duas ou três séries:** legenda em cima e nome curto no fim de cada linha. Os textos usam as
+  cores de texto da página, nunca a cor da série.
 
-**Desempenho:** com um voo de 1 hora (7.200 pacotes), cada atualização leva ~22 ms. Abrir um
-voo desse tamanho pela primeira vez leva ~1 s.
+**Desempenho:** com um voo de 1 hora a 4,5 pacotes/s (16.200 pacotes), abrir o voo leva
+~0,1 s e cada atualização ao vivo ~40 ms. Os pontos novos entram nos gráficos em bloco: um a um,
+o Chart.js reorganizava a lista inteira a cada ponto, e abrir esse voo levava ~7 s.
 
 ### Enlace LoRa
 
@@ -276,9 +327,9 @@ formatos:
 | **Padrão** | `,` | ponto | Python (`pandas.read_csv`), R, Google Sheets |
 
 Colunas: `voo`, `seq`, `recebido_utc` (hora em que a AWS recebeu), `t_s` (segundos desde o
-primeiro pacote), `data_gps` (horário de Brasília), `lat`, `lon`, `alt_gps_m`, `sats`,
-`alt_bar_m`, `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `rssi_dbm`, `snr_db`,
-`flags`.
+primeiro pacote), `data_gps` (horário de Brasília), `lat`, `lon`, `sats`, `alt_solo_m`
+(altura sobre o solo), `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `ax_g`, `ay_g`,
+`az_g`, `carga_g` (módulo da aceleração), `rssi_dbm`, `snr_db`, `flags`.
 
 **Um campo sem dado sai vazio, não zero** (por exemplo, `lat` e `lon` enquanto o GPS não tem
 posição aprovada), para não entrar como um zero falso na análise. A coluna `flags` vai junto.
@@ -288,8 +339,8 @@ Exemplo em Python:
 
 ```python
 import pandas as pd
-voo = pd.read_csv("telemetria_sim-parte5.csv")
-print(voo[["t_s", "alt_bar_m", "vel_ms", "rssi_dbm"]].describe())
+voo = pd.read_csv("telemetria_sim-v2.csv")
+print(voo[["t_s", "alt_solo_m", "vel_ms", "carga_g", "rssi_dbm"]].describe())
 ```
 
 ## Publicar online (AWS Amplify)

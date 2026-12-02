@@ -14,6 +14,7 @@
   /* graficos: cores das series validadas contra a superficie dos cartoes (daltonismo e contraste) */
   --serie-1: #2a78d6;
   --serie-2: #eb6834;
+  --serie-3: #1baf7a; /* contraste 2,82:1 no branco: compensado pelo nome no fim da linha e pela tabela */
   --grade: #e8ebef;
   --eixo: #c3c8d0;
   --texto-eixo: #6b7684;
@@ -36,6 +37,7 @@
     --erro: #ff6b6b;
     --serie-1: #3987e5;
     --serie-2: #d95926;
+    --serie-3: #199e70;
     --grade: #1f2b39;
     --eixo: #34445a;
     --texto-eixo: #8693a3;
