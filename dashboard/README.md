@@ -10,6 +10,41 @@ Receptor --MQTT--> IoT Core (epaer/telemetria) --regra--> DynamoDB (epaer-teleme
 Esta página --a cada 1 s, só os pontos novos--> Lambda epaer-api
 ```
 
+**Online:** https://main.dw0xmioifo49q.amplifyapp.com (AWS Amplify Hosting, us-east-2). Veja
+[Publicar online](#publicar-online-aws-amplify) para atualizar a página publicada.
+
+## Dados que a página lê (pacote versão 2)
+
+O formato completo, com a origem de cada campo nas linhas `TLM:`, `EXT:` e `ACC:` do receptor,
+está em [DADOS_PARA_DASHBOARD.md](../DADOS_PARA_DASHBOARD.md). Cada mensagem no tópico
+`epaer/telemetria` é um JSON por pacote, e o receptor real manda **~4,5 pacotes por segundo**:
+
+```json
+{
+  "voo": "2026-12-02_16h01", "seq": 2186, "data": "02/12/2026 16:01:47",
+  "lat": -26.197828, "lon": -52.691675, "sats": 7, "vel": 1.25,
+  "roll": -11.7, "pitch": 25.0, "rumo": 20.0, "alt_solo": -2.40,
+  "ax": -0.133, "ay": -0.182, "az": 0.947,
+  "flags": 191, "rssi": -59, "snr": 12.2
+}
+```
+
+| Bit de `flags` | Valor | Campo válido | No dashboard |
+|---|---|---|---|
+| 0 | 1 | `lat`, `lon` | mapa, distância até a estação |
+| 1 | 2 | `data`, `sats` | cartão GPS, hora do último pacote |
+| 2 | 4 | `roll`, `pitch` | cartão e horizonte artificial, gráfico |
+| 3 | 8 | `rumo` | cartão e bússola |
+| 4 | 16 | `alt_solo` (altura sobre o solo, 0 = chão) | cartão, cor da trajetória, gráfico |
+| 5 | 32 | `vel` | cartão e gráfico |
+| 6 | 64 | — sem uso (era a bateria na versão 1) | ignorado |
+| 7 | 128 | `ax`, `ay`, `az` (g) | cartão de carga, gráficos de aceleração |
+
+Um campo sem o bit em `flags` aparece como `—` e interrompe a linha dos gráficos, em vez de
+virar um zero falso. **Voos antigos (versão 1)** continuam abrindo: a altura vem do campo antigo
+`alt_bar` (o mesmo dado, com outro nome), e as partes de aceleração mostram "Sem dados de
+aceleração neste voo".
+
 ## Rodar no computador
 
 A página não abre com dois cliques no `index.html`: o navegador bloqueia os módulos
@@ -46,12 +81,13 @@ para o Windows automaticamente. Para parar o servidor, use `Ctrl+C` no terminal.
 
 | Opção | Para quê |
 |---|---|
-| `--porta 9000` | Usar outra porta, se a 8123 estiver ocupada |
+| `--porta 9000` | Usar outra porta, se a 8123 estiver ocupada. **A página abre, mas não recebe dados**, porque a API só aceita `localhost:8123` e `127.0.0.1:8123` (veja [CORS](#cors-quem-pode-ler-a-api-pelo-navegador)). Para usar outra porta de vez, inclua a nova origem em `nuvem/lambda_api/cors.json` e aplique. |
 | `--rede` | Abrir a página em outro aparelho da mesma rede, como o celular, em `http://<IP do PC>:8123`. No Windows, o firewall pede permissão na primeira vez. |
 
 ### Voo simulado (para testar sem o avião)
 
-O simulador publica no IoT Core no mesmo formato do receptor, 2 pacotes por segundo. Ele usa
+O simulador publica no IoT Core o JSON da versão 2, a ~4,5 pacotes por segundo, com altura,
+aceleração (a carga sobe para ~1,1 g nas curvas) e ~3% de pacotes perdidos. Ele usa
 o login da AWS CLI, que está configurado no **Windows**: rode-o pelo PowerShell, em outro
 terminal, a partir da pasta raiz do repositório.
 
@@ -84,9 +120,28 @@ dois e fazer o `aws login` também dentro do WSL.
 | [js/exportar.js](js/exportar.js) | Exportar o voo em CSV |
 | [js/app.js](js/app.js) | Liga os dados aos cartões, ao mapa, à lista de voos e ao indicador de conexão |
 
-- **Lista de voos:** a API sem parâmetros devolve os voos gravados. Com "Seguir o voo mais
-  recente" marcado, a página troca sozinha quando um voo novo aparece. Escolher um voo na
-  lista desmarca essa opção.
+- **Lista de voos:** a API sem parâmetros devolve os voos gravados. A página abre em
+  **"Selecione um voo"** e não carrega nenhum voo até você escolher um na lista. Marcando
+  **Seguir o voo mais recente** (desmarcado por padrão), a página carrega o voo mais novo e
+  troca sozinha quando um voo novo aparece; escolher um voo na lista desmarca essa opção.
+- **Cartões:** 8 valores do último pacote, em 2 fileiras de 4 em tela larga, 2 por linha no
+  tablet e 1 no celular:
+
+  | Cartão | Valor | Detalhe |
+  |---|---|---|
+  | Altura sobre o solo | `alt_solo` (m) | máxima do voo |
+  | Velocidade | `vel` (m/s) | em km/h |
+  | Atitude | `roll`, `pitch`, `rumo` | sentido dos sinais |
+  | GPS | `sats` | latitude e longitude |
+  | Carga (aceleração) | √(ax² + ay² + az²), em g | X, Y e Z, e a carga máxima do voo |
+  | Sinal LoRa | `rssi` (dBm) | `snr` |
+  | Pacotes | recebidos | perdidos (%) e pacotes/s nos últimos 10 s |
+  | Último pacote | há quanto tempo chegou | contador, hora do GPS e tempo de voo |
+
+  A **carga** é o módulo da aceleração: ~1 g parado ou em voo reto e nivelado, mais que isso
+  em curvas e manobras (numa curva coordenada inclinada a 25°, ~1,10 g).
+- **Textos:** tamanho base de 16 px. Nenhum texto fica abaixo de ~14 px, incluindo os eixos
+  dos gráficos (13 px) e os números dos instrumentos.
 - **Pontos novos:** a cada 1 s a página pede `?voo=<id>&desde=<ts do último ponto>`.
 - **Pacotes perdidos:** mesma conta do receptor (`conta_perdidos`), pelo salto no `seq`.
 - **Flags:** um campo sem o bit correspondente em `flags` aparece como `—` (sem dado), em
@@ -102,7 +157,7 @@ dois e fazer o `aws login` também dentro do WSL.
 - Biblioteca **Leaflet 1.9.4**, carregada de um CDN com versão fixa. Os blocos do mapa
   vêm da internet: **Satélite** (Esri) ou **Mapa** (OpenStreetMap), escolhidos no botão de
   camadas. A página lembra a escolha.
-- A trajetória é colorida pela **altitude barométrica**, em faixas fixas (`FAIXAS_ALT` em
+- A trajetória é colorida pela **altura sobre o solo**, em faixas fixas (`FAIXAS_ALT` em
   [js/mapa.js](js/mapa.js)): azul perto do chão, até vermelho acima de 150 m. Com faixas
   fixas, um ponto novo nunca obriga a redesenhar o resto do voo.
 - Só entram pontos com posição aprovada pelo GPS (flag `POSICAO`). Se a posição sumir por
@@ -118,8 +173,9 @@ dois e fazer o `aws login` também dentro do WSL.
 ### Instrumentos de atitude
 
 Desenhados em SVG em [js/atitude.js](js/atitude.js). Ficam ao lado do mapa em telas com
-1100 px ou mais e embaixo dele nas menores. Mostram o **último pacote**; entre um pacote e
-outro, o movimento é suavizado em 0,45 s.
+1100 px ou mais e embaixo dele nas menores. Lado a lado, o painel **Trajetória** estica até a
+altura do painel **Atitude** (o mapa ocupa o espaço que sobra, com no mínimo 420 px). Mostram o
+**último pacote**; entre um pacote e outro, o movimento é suavizado em 0,45 s.
 
 - **Horizonte artificial:** o símbolo amarelo do avião fica parado e o horizonte se move,
   como no instrumento real. A escada marca o pitch de 5 em 5°, e as marcas do topo indicam a
@@ -152,13 +208,17 @@ Feitos com **Chart.js 4.4.7**, carregado de um CDN com versão fixa e hash de in
 
 | Gráfico | Séries |
 |---|---|
-| Altitude (m) | Barométrica e GPS relativa à partida (altitude GPS menos a do primeiro ponto com posição) |
+| Altura sobre o solo (m) | `alt_solo` (0 = chão, onde o transmissor ligou) |
 | Velocidade sobre o solo (m/s) | Velocidade do GPS |
 | Roll e pitch (°) | Roll e pitch do GY-91 |
+| Aceleração por eixo (g) | X (para a frente), Y (para a esquerda) e Z (para cima) |
+| Carga (g) | Módulo da aceleração, com a linha de referência em 1 g (parado / voo nivelado) |
 | Sinal recebido, RSSI (dBm) | RSSI, com a linha da sensibilidade do SF7 (−123 dBm) |
 | Relação sinal/ruído, SNR (dB) | SNR, com a linha do limite de demodulação do SF7 (−7,5 dB) |
-| Tensão da bateria (V) | Tensão |
-| Corrente da bateria (A) | Corrente |
+
+A versão 2 do pacote não manda mais a altitude GPS (acima do nível do mar), a altitude
+barométrica pura nem a bateria (tensão e corrente): não há cartão, gráfico nem coluna no CSV
+para elas.
 
 - **Eixo x:** tempo desde o primeiro pacote do voo (`T+ m:ss`).
 - **Mostrar:** voo inteiro ou só os últimos 5 min, 2 min ou 30 s. A escolha vale para todos
@@ -167,20 +227,22 @@ Feitos com **Chart.js 4.4.7**, carregado de um CDN com versão fixa e hash de in
 - **Ver tabela:** os últimos 20 pacotes com todos os valores, como alternativa aos gráficos
   (leitores de tela, ou para copiar números).
 - Um campo sem dado (flag desligada) interrompe a linha em vez de cair para zero. Sem nenhum
-  dado no voo (por exemplo, o sensor de bateria ainda desligado), o gráfico mostra um aviso.
+  dado no voo (por exemplo, o GY-91 desligado), o gráfico mostra um aviso.
 
 Decisões de visualização (seguindo um guia de gráficos):
 
-- **Um gráfico por grandeza.** Tensão (V) e corrente (A) ficam separadas: dois eixos verticais
+- **Um gráfico por grandeza.** RSSI (dBm) e SNR (dB) ficam separados: dois eixos verticais
   no mesmo gráfico sugerem relações que não existem.
-- **Cores fixas por série:** azul para a primeira e laranja para a segunda, com tons próprios
-  no tema claro e no escuro (variáveis `--serie-1` e `--serie-2` em `estilo.css`). As duas cores
-  foram validadas contra o fundo dos cartões quanto a contraste e daltonismo.
-- **Duas séries:** legenda em cima e nome curto no fim de cada linha. Os textos usam as cores
-  de texto da página, nunca a cor da série.
+- **Cores fixas por série:** azul, laranja e verde, nessa ordem, com tons próprios no tema claro
+  e no escuro (variáveis `--serie-1` a `--serie-3` em `estilo.css`). As três foram validadas
+  contra o fundo dos cartões quanto a daltonismo. No tema claro o verde fica um pouco abaixo do
+  contraste ideal (2,82:1), o que é compensado pelo nome no fim da linha e pela tabela.
+- **Duas ou três séries:** legenda em cima e nome curto no fim de cada linha. Os textos usam as
+  cores de texto da página, nunca a cor da série.
 
-**Desempenho:** com um voo de 1 hora (7.200 pacotes), cada atualização leva ~22 ms. Abrir um
-voo desse tamanho pela primeira vez leva ~1 s.
+**Desempenho:** com um voo de 1 hora a 4,5 pacotes/s (16.200 pacotes), abrir o voo leva
+~0,1 s e cada atualização ao vivo ~40 ms. Os pontos novos entram nos gráficos em bloco: um a um,
+o Chart.js reorganizava a lista inteira a cada ponto, e abrir esse voo levava ~7 s.
 
 ### Enlace LoRa
 
@@ -194,10 +256,30 @@ do receptor (SF7, 125 kHz).
 | **Perda de pacotes** | Pelo salto no contador, no último minuto e no voo inteiro |
 | **Distância até a estação** | Distância (haversine) e direção do avião vistas da estação, e a máxima do voo |
 
-**Posição da estação de solo.** O receptor não tem GPS. Sem marcação, a estação é o **ponto
-de partida** do voo (primeira posição do avião), o que só vale se o avião decolar ao lado
-dela. Para medir certo, clique em **Marcar estação no mapa** e depois no lugar da antena. A
-posição fica salva neste navegador. **Usar ponto de partida** apaga a marcação.
+**Posição da estação de solo.** Para saber a que distância o avião está da antena de terra, a
+página precisa da posição dessa antena. Só o avião tem GPS, então ela vem de um destes dois
+lugares:
+
+| Opção | De onde vem a posição | Quando serve |
+|---|---|---|
+| **Ponto de partida** (padrão) | Primeira posição de GPS do avião no voo | Só se o avião ligar e decolar ao lado da estação. Se ele decolar a 300 m, todas as distâncias ficam erradas |
+| **Marcar estação no mapa** | Um clique no mapa, no lugar real da antena | Sempre que a estação não estiver exatamente no ponto de partida |
+
+- **Marcar estação no mapa:** clique no botão e depois no mapa, onde está a antena (Esc
+  cancela). Aparece um ícone de antena no mapa e a posição fica salva **neste navegador**: vale
+  para todos os voos, até ser apagada, mas cada computador ou celular precisa marcar a sua.
+- **Usar ponto de partida:** aparece só depois de uma marcação. Apaga a marcação e volta ao
+  padrão (a estação passa a ser a primeira posição de cada voo).
+
+O que a posição da estação muda:
+
+- **Distância até a estação**, a direção do avião vista da estação e a distância máxima do voo;
+- o gráfico **Sinal × distância**, a linha de tendência e o **alcance estimado**. Com a estação no
+  lugar errado o ajuste piora (no teste, o R² caiu de 0,93 para 0,53 e o alcance estimado caiu
+  de ~13 km para ~1 km).
+
+Não muda nada no mapa da trajetória, nos instrumentos, nos gráficos no tempo nem no que é
+gravado na AWS: é só a referência dos cálculos de distância, feita no navegador.
 
 **Sinal × distância.** Cada pacote é um ponto (RSSI pela distância, com a distância em escala
 log). No espaço livre, o RSSI cai com o log da distância, então a página ajusta
@@ -245,28 +327,122 @@ formatos:
 | **Padrão** | `,` | ponto | Python (`pandas.read_csv`), R, Google Sheets |
 
 Colunas: `voo`, `seq`, `recebido_utc` (hora em que a AWS recebeu), `t_s` (segundos desde o
-primeiro pacote), `data_gps` (horário de Brasília), `lat`, `lon`, `alt_gps_m`, `sats`,
-`alt_bar_m`, `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `tensao_v`,
-`corrente_a`, `rssi_dbm`, `snr_db`, `flags`.
+primeiro pacote), `data_gps` (horário de Brasília), `lat`, `lon`, `sats`, `alt_solo_m`
+(altura sobre o solo), `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `ax_g`, `ay_g`,
+`az_g`, `carga_g` (módulo da aceleração), `rssi_dbm`, `snr_db`, `flags`.
 
-**Um campo sem dado sai vazio, não zero** (por exemplo, `tensao_v` enquanto o sensor de
-bateria não estiver ligado), para não entrar como um zero falso na análise. A coluna `flags`
-vai junto. O arquivo é UTF-8 com BOM, para o Excel mostrar os acentos.
+**Um campo sem dado sai vazio, não zero** (por exemplo, `lat` e `lon` enquanto o GPS não tem
+posição aprovada), para não entrar como um zero falso na análise. A coluna `flags` vai junto.
+O arquivo é UTF-8 com BOM, para o Excel mostrar os acentos.
 
 Exemplo em Python:
 
 ```python
 import pandas as pd
-voo = pd.read_csv("telemetria_sim-parte5.csv")
-print(voo[["t_s", "alt_bar_m", "vel_ms", "rssi_dbm"]].describe())
+voo = pd.read_csv("telemetria_sim-v2.csv")
+print(voo[["t_s", "alt_solo_m", "vel_ms", "carga_g", "rssi_dbm"]].describe())
 ```
+
+## Publicar online (AWS Amplify)
+
+O dashboard está publicado no **AWS Amplify Hosting**, no mesmo projeto AWS do resto do
+sistema (us-east-2):
+
+| Item | Valor |
+|---|---|
+| Endereço | https://main.dw0xmioifo49q.amplifyapp.com |
+| App | `epaer-dashboard` (id `dw0xmioifo49q`), branch `main` |
+| Tipo | Publicação manual: um `.zip` com os arquivos da pasta `dashboard/` |
+| Custo | Dentro do plano gratuito |
+
+O Amplify só entrega os arquivos da página (HTML, CSS e JS) por HTTPS. Os dados continuam vindo
+da Lambda `epaer-api`, direto do navegador de quem abre a página, como no computador.
+
+### Atualizar a página publicada
+
+Depois de alterar algo em `dashboard/`, na pasta raiz do repositório (PowerShell, com o login
+da AWS CLI feito):
+
+```powershell
+.\nuvem\publicar_dashboard.ps1
+```
+
+Se o PowerShell recusar rodar scripts:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\nuvem\publicar_dashboard.ps1
+```
+
+O script [nuvem/publicar_dashboard.ps1](../nuvem/publicar_dashboard.ps1):
+
+1. Monta um `.zip` só com `index.html`, `estilo.css` e `js/`. O `README.md` e o `servir.py`
+   não são publicados.
+2. Reaplica os cabeçalhos de [nuvem/amplify-cabecalhos.yml](../nuvem/amplify-cabecalhos.yml).
+3. Envia o `.zip` ao Amplify e espera terminar (leva uns 20 s). No fim, mostra o endereço.
+
+Se der erro de credencial, o login expirou (vale 12 h): `aws login --profile utfpr-projeto`.
+
+A publicação é manual de propósito: não depende do GitHub nem de permissão no repositório.
+Se o grupo quiser publicar a cada `git push`, dá para conectar o Amplify ao repositório
+depois (pasta base `dashboard`, sem comando de build).
+
+### Cabeçalhos de cache
+
+Por padrão, uma hospedagem guarda os arquivos em cache. Aí, depois de uma atualização, quem já
+tinha aberto a página continuaria com os `.js` antigos, misturados com o HTML novo. O arquivo
+[nuvem/amplify-cabecalhos.yml](../nuvem/amplify-cabecalhos.yml) faz o Amplify mandar, em
+todos os arquivos:
+
+- `Cache-Control: no-cache`: o navegador confere com o servidor antes de usar uma cópia
+  guardada, então uma atualização aparece no próximo F5. No teste, o Amplify respondeu 200
+  em vez de 304, ou seja, a página (~100 KB) é baixada de novo a cada carregamento, sem
+  impacto prático.
+- `X-Content-Type-Options: nosniff`: o navegador respeita o tipo de cada arquivo (um `.js` só
+  roda se vier como JavaScript). É uma proteção básica.
+
+### CORS: quem pode ler a API pelo navegador
+
+O dashboard é uma página de um endereço (`...amplifyapp.com`) lendo dados de **outro**
+endereço (`...lambda-url...on.aws`). Por segurança, o navegador só entrega a resposta para o
+JavaScript da página se o servidor da API disser que aquele site pode lê-la, com o cabeçalho
+`Access-Control-Allow-Origin`. Esse mecanismo é o **CORS** (*Cross-Origin Resource Sharing*).
+
+- **Antes** a Lambda respondia `*` (qualquer site). Uma página de qualquer pessoa poderia usar
+  a sua API para mostrar os seus voos, e cada acesso dela gastaria invocações da sua Lambda.
+- **Agora** ela só autoriza as origens de
+  [nuvem/lambda_api/cors.json](../nuvem/lambda_api/cors.json):
+
+| Origem autorizada | Para quê |
+|---|---|
+| `https://main.dw0xmioifo49q.amplifyapp.com` | A página publicada |
+| `http://localhost:8123` e `http://127.0.0.1:8123` | Desenvolvimento com o `servir.py` (o navegador trata os dois como endereços diferentes) |
+
+Testado: as três origens recebem os dados. De `https://example.com`, o navegador **bloqueia**
+a leitura ("Failed to fetch").
+
+**O que o CORS não faz:** ele é uma regra que **o navegador** obedece. `curl`, Python ou
+qualquer programa fora do navegador continuam lendo a URL normalmente, porque a API não tem
+login. Os dados de voo continuam públicos para quem tiver a URL. O CORS só impede que
+**outros sites** usem a API dentro do navegador dos visitantes deles. Se um dia for preciso
+esconder os dados, o caminho é exigir autenticação na Lambda (por exemplo, com o Cognito).
+Enquanto a API só lê telemetria de aeromodelo, isso não é necessário.
+
+Para mudar as origens (outro endereço do Amplify, outra porta local), edite o `cors.json` e
+aplique:
+
+```powershell
+aws lambda update-function-url-config --function-name epaer-api --cors file://nuvem/lambda_api/cors.json --profile utfpr-projeto --region us-east-2
+```
+
+A mudança leva de 1 a 2 minutos para valer. Antes disso, a API ainda pode responder com a
+regra antiga.
 
 ## Partes
 
 1. ~~Estrutura, dados e cartões com os valores atuais~~
 2. ~~Mapa com a trajetória~~
 3. ~~Atitude: horizonte artificial e bússola~~
-4. ~~Gráficos no tempo (altitude, velocidade, atitude, bateria)~~
+4. ~~Gráficos no tempo (altitude, velocidade, atitude, sinal)~~
 5. ~~Enlace LoRa (RSSI, SNR, perdas) e distância até a estação~~
 6. ~~Replay de voos antigos e exportar CSV~~
-7. Publicar (Amplify Hosting ou Vercel)
+7. ~~Publicar (Amplify Hosting), com cabeçalhos de cache e CORS restrito~~

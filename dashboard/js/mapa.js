@@ -1,6 +1,6 @@
 // Parte 2: mapa com a trajetoria do voo (Leaflet, carregado como global `L` no index.html).
 //
-// - A trajetoria e desenhada em trechos coloridos pela altitude barometrica. As faixas sao
+// - A trajetoria e desenhada em trechos coloridos pela altura sobre o solo. As faixas sao
 //   fixas (em metros), entao um ponto novo nunca obriga a redesenhar o que ja esta no mapa.
 // - So entram pontos com a flag POSICAO (posicao aprovada pelo filtro do GPS).
 // - Se o GPS ficar sem posicao por mais de LACUNA_MS, a linha e interrompida em vez de
@@ -9,7 +9,7 @@
 //   O rumo do GY-91 e magnetico (quase 20° de diferenca do norte do mapa no Parana), entao
 //   so e usado enquanto o aviao ainda nao se moveu.
 
-import { FLAGS, temFlag } from "./dados.js";
+import { altSolo, FLAGS, temFlag } from "./dados.js";
 
 // Limites superiores de cada faixa de altitude, em metros (8 faixas, 8 cores)
 export const FAIXAS_ALT = [5, 15, 30, 50, 75, 100, 150];
@@ -254,7 +254,7 @@ export class MapaVoo {
       return false;
     }
     const posicao = [p.lat, p.lon];
-    const alt = temFlag(p, FLAGS.ALT_BAR) ? p.alt_bar : 0;
+    const alt = altSolo(p) ?? 0;
     const faixa = faixaDaAltitude(alt);
     const anterior = this.ultimo;
     const lacuna = anterior !== null && p.ts - anterior.ts > LACUNA_MS;
@@ -365,7 +365,7 @@ export class MapaVoo {
     });
     const titulo = document.createElement("span");
     titulo.className = "legenda-titulo";
-    titulo.textContent = "Altitude (barométrica):";
+    titulo.textContent = "Altura sobre o solo:";
     const lista = document.createElement("ul");
     lista.append(...itens);
     this.el.legenda.replaceChildren(titulo, lista);
