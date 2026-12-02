@@ -191,7 +191,7 @@ export class PainelEnlace {
     const recentes = (voo?.pontos ?? []).slice(-AMOSTRAS_QUALIDADE).filter((p) => Number.isFinite(p.rssi));
     const semSinal = !ultimo || relogio.agora() - ultimo.ts > SEM_SINAL_MS;
     if (!recentes.length) {
-      this.#qualidade(null, "Aguardando pacotes");
+      this.#qualidade(null, voo ? "Aguardando pacotes" : "Nenhum voo selecionado");
       el.margem.textContent = "—";
       el.margemDetalhe.textContent = `Sensibilidade do SF7: ${num(RSSI_LIMITE, 0)} dBm`;
     } else {
@@ -383,8 +383,10 @@ export class PainelEnlace {
         : "";
     }
 
-    const aviso = !this.voo || !this.voo.pontos.length
-      ? "Aguardando dados"
+    const aviso = !this.voo
+      ? "Selecione um voo"
+      : !this.voo.pontos.length
+        ? "Aguardando dados"
       : !validas.length ? "Sem pacotes com posição de GPS e RSSI ainda" : "";
     this.el.dispersaoAviso.textContent = aviso;
     this.el.dispersaoAviso.hidden = !aviso;

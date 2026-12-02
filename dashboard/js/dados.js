@@ -11,7 +11,7 @@ export const FLAGS = {
   RUMO: 1 << 3,      // rumo magnetico valido
   ALT_BAR: 1 << 4,   // altitude barometrica valida
   VEL: 1 << 5,       // velocidade GPS valida
-  POTENCIA: 1 << 6,  // tensao e corrente validas
+  POTENCIA: 1 << 6,  // tensao e corrente validas (o dashboard nao usa: a bateria saiu do projeto)
 };
 
 // "Agora" da pagina. Ao vivo e o relogio do computador; no replay, o replay troca

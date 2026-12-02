@@ -1,8 +1,8 @@
 // Parte 4: graficos no tempo (Chart.js, carregado como global `Chart` no index.html).
 //
 // Regras seguidas (guia de visualizacao de dados):
-// - Um grafico por grandeza. Nunca dois eixos verticais no mesmo grafico: tensao (V) e
-//   corrente (A) ficam em graficos separados.
+// - Um grafico por grandeza. Nunca dois eixos verticais no mesmo grafico: RSSI (dBm) e
+//   SNR (dB) ficam em graficos separados.
 // - Cores por serie em ordem fixa (serie 1 azul, serie 2 laranja), validadas para
 //   daltonismo nos dois temas. A cor segue a serie, nunca a posicao.
 // - Com duas series: legenda + nome curto no fim de cada linha. Textos usam as cores de
@@ -71,22 +71,6 @@ const GRAFICOS = [
     yMinimo: -10,
     limites: [{ y: -7.5, rotulo: "Limite de demodulação SF7 (−7,5 dB)" }],
     series: [{ nome: "SNR", curto: "SNR", valor: (p) => (Number.isFinite(p.snr) ? p.snr : null) }],
-  },
-  {
-    id: "tensao",
-    titulo: "Tensão da bateria",
-    unidade: "V",
-    casas: 2,
-    semDados: "Sensor de tensão ainda não ligado",
-    series: [{ nome: "Tensão", curto: "V", valor: (p) => (temFlag(p, FLAGS.POTENCIA) ? p.tensao : null) }],
-  },
-  {
-    id: "corrente",
-    titulo: "Corrente da bateria",
-    unidade: "A",
-    casas: 1,
-    semDados: "Sensor de corrente ainda não ligado",
-    series: [{ nome: "Corrente", curto: "A", valor: (p) => (temFlag(p, FLAGS.POTENCIA) ? p.corrente : null) }],
   },
 ];
 
@@ -194,7 +178,7 @@ export const pluginLimites = {
       ctx.lineTo(right, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.font = `500 10px ${Chart.defaults.font.family}`;
+      ctx.font = `600 12px ${Chart.defaults.font.family}`;
       ctx.fillStyle = opcoes.corTexto;
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
@@ -227,11 +211,11 @@ const pluginRotulos = {
     });
     rotulos.sort((a, b) => a.y - b.y);
     for (let i = 1; i < rotulos.length; i += 1) {
-      rotulos[i].y = Math.max(rotulos[i].y, rotulos[i - 1].y + 13);
+      rotulos[i].y = Math.max(rotulos[i].y, rotulos[i - 1].y + 15);
     }
     const ctx = chart.ctx;
     ctx.save();
-    ctx.font = `600 11px ${opcoes.fonte}`;
+    ctx.font = `600 13px ${opcoes.fonte}`;
     ctx.fillStyle = opcoes.cor;
     ctx.textBaseline = "middle";
     for (const r of rotulos) {
@@ -257,6 +241,7 @@ export class GraficosVoo {
 
     this.fonte = getComputedStyle(document.body).fontFamily;
     Chart.defaults.font.family = this.fonte;
+    Chart.defaults.font.size = 13; // eixos, dicas e titulos dos graficos (o padrao, 12 px, fica miudo)
     this.cores = lerCores();
 
     const salva = lerPreferencia(CHAVE_JANELA);
@@ -419,7 +404,7 @@ export class GraficosVoo {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: "index", intersect: false, axis: "x" },
-        layout: { padding: { top: 4, right: duasSeries ? 44 : 8 } },
+        layout: { padding: { top: 4, right: duasSeries ? 50 : 8 } },
         scales: {
           x: {
             type: "linear",
@@ -516,7 +501,9 @@ export class GraficosVoo {
     const temPontos = this.indice > 0;
     for (const g of this.graficos) {
       let aviso = "";
-      if (!temPontos) {
+      if (!this.voo) {
+        aviso = "Selecione um voo";
+      } else if (!temPontos) {
         aviso = "Aguardando dados";
       } else if (!g.temDados) {
         aviso = g.def.semDados ?? "Sem dados deste sensor no voo";

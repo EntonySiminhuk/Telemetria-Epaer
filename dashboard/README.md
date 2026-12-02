@@ -87,9 +87,15 @@ dois e fazer o `aws login` também dentro do WSL.
 | [js/exportar.js](js/exportar.js) | Exportar o voo em CSV |
 | [js/app.js](js/app.js) | Liga os dados aos cartões, ao mapa, à lista de voos e ao indicador de conexão |
 
-- **Lista de voos:** a API sem parâmetros devolve os voos gravados. Com "Seguir o voo mais
-  recente" marcado, a página troca sozinha quando um voo novo aparece. Escolher um voo na
-  lista desmarca essa opção.
+- **Lista de voos:** a API sem parâmetros devolve os voos gravados. A página abre em
+  **"Selecione um voo"** e não carrega nenhum voo até você escolher um na lista. Marcando
+  **Seguir o voo mais recente** (desmarcado por padrão), a página carrega o voo mais novo e
+  troca sozinha quando um voo novo aparece; escolher um voo na lista desmarca essa opção.
+- **Cartões:** 8 valores do último pacote (altitude, velocidade, atitude, GPS, tempo de voo,
+  sinal LoRa, pacotes e último pacote), em 2 fileiras de 4 em tela larga, 2 por linha no
+  tablet e 1 no celular. **Tempo de voo** é o tempo desde o primeiro pacote do voo.
+- **Textos:** tamanho base de 16 px. Nenhum texto fica abaixo de ~14 px, incluindo os eixos
+  dos gráficos (13 px) e os números dos instrumentos.
 - **Pontos novos:** a cada 1 s a página pede `?voo=<id>&desde=<ts do último ponto>`.
 - **Pacotes perdidos:** mesma conta do receptor (`conta_perdidos`), pelo salto no `seq`.
 - **Flags:** um campo sem o bit correspondente em `flags` aparece como `—` (sem dado), em
@@ -121,8 +127,9 @@ dois e fazer o `aws login` também dentro do WSL.
 ### Instrumentos de atitude
 
 Desenhados em SVG em [js/atitude.js](js/atitude.js). Ficam ao lado do mapa em telas com
-1100 px ou mais e embaixo dele nas menores. Mostram o **último pacote**; entre um pacote e
-outro, o movimento é suavizado em 0,45 s.
+1100 px ou mais e embaixo dele nas menores. Lado a lado, o painel **Trajetória** estica até a
+altura do painel **Atitude** (o mapa ocupa o espaço que sobra, com no mínimo 420 px). Mostram o
+**último pacote**; entre um pacote e outro, o movimento é suavizado em 0,45 s.
 
 - **Horizonte artificial:** o símbolo amarelo do avião fica parado e o horizonte se move,
   como no instrumento real. A escada marca o pitch de 5 em 5°, e as marcas do topo indicam a
@@ -160,8 +167,9 @@ Feitos com **Chart.js 4.4.7**, carregado de um CDN com versão fixa e hash de in
 | Roll e pitch (°) | Roll e pitch do GY-91 |
 | Sinal recebido, RSSI (dBm) | RSSI, com a linha da sensibilidade do SF7 (−123 dBm) |
 | Relação sinal/ruído, SNR (dB) | SNR, com a linha do limite de demodulação do SF7 (−7,5 dB) |
-| Tensão da bateria (V) | Tensão |
-| Corrente da bateria (A) | Corrente |
+
+A bateria (tensão e corrente) saiu do projeto: não há cartão, gráfico nem coluna no CSV para ela.
+O bit `POTENCIA` de `flags` continua no `pacote.h`, mas o dashboard o ignora.
 
 - **Eixo x:** tempo desde o primeiro pacote do voo (`T+ m:ss`).
 - **Mostrar:** voo inteiro ou só os últimos 5 min, 2 min ou 30 s. A escolha vale para todos
@@ -170,11 +178,11 @@ Feitos com **Chart.js 4.4.7**, carregado de um CDN com versão fixa e hash de in
 - **Ver tabela:** os últimos 20 pacotes com todos os valores, como alternativa aos gráficos
   (leitores de tela, ou para copiar números).
 - Um campo sem dado (flag desligada) interrompe a linha em vez de cair para zero. Sem nenhum
-  dado no voo (por exemplo, o sensor de bateria ainda desligado), o gráfico mostra um aviso.
+  dado no voo (por exemplo, o GY-91 desligado), o gráfico mostra um aviso.
 
 Decisões de visualização (seguindo um guia de gráficos):
 
-- **Um gráfico por grandeza.** Tensão (V) e corrente (A) ficam separadas: dois eixos verticais
+- **Um gráfico por grandeza.** RSSI (dBm) e SNR (dB) ficam separados: dois eixos verticais
   no mesmo gráfico sugerem relações que não existem.
 - **Cores fixas por série:** azul para a primeira e laranja para a segunda, com tons próprios
   no tema claro e no escuro (variáveis `--serie-1` e `--serie-2` em `estilo.css`). As duas cores
@@ -197,10 +205,30 @@ do receptor (SF7, 125 kHz).
 | **Perda de pacotes** | Pelo salto no contador, no último minuto e no voo inteiro |
 | **Distância até a estação** | Distância (haversine) e direção do avião vistas da estação, e a máxima do voo |
 
-**Posição da estação de solo.** O receptor não tem GPS. Sem marcação, a estação é o **ponto
-de partida** do voo (primeira posição do avião), o que só vale se o avião decolar ao lado
-dela. Para medir certo, clique em **Marcar estação no mapa** e depois no lugar da antena. A
-posição fica salva neste navegador. **Usar ponto de partida** apaga a marcação.
+**Posição da estação de solo.** Para saber a que distância o avião está da antena de terra, a
+página precisa da posição dessa antena. Só o avião tem GPS, então ela vem de um destes dois
+lugares:
+
+| Opção | De onde vem a posição | Quando serve |
+|---|---|---|
+| **Ponto de partida** (padrão) | Primeira posição de GPS do avião no voo | Só se o avião ligar e decolar ao lado da estação. Se ele decolar a 300 m, todas as distâncias ficam erradas |
+| **Marcar estação no mapa** | Um clique no mapa, no lugar real da antena | Sempre que a estação não estiver exatamente no ponto de partida |
+
+- **Marcar estação no mapa:** clique no botão e depois no mapa, onde está a antena (Esc
+  cancela). Aparece um ícone de antena no mapa e a posição fica salva **neste navegador**: vale
+  para todos os voos, até ser apagada, mas cada computador ou celular precisa marcar a sua.
+- **Usar ponto de partida:** aparece só depois de uma marcação. Apaga a marcação e volta ao
+  padrão (a estação passa a ser a primeira posição de cada voo).
+
+O que a posição da estação muda:
+
+- **Distância até a estação**, a direção do avião vista da estação e a distância máxima do voo;
+- o gráfico **Sinal × distância**, a linha de tendência e o **alcance estimado**. Com a estação no
+  lugar errado o ajuste piora (no teste, o R² caiu de 0,93 para 0,53 e o alcance estimado caiu
+  de ~13 km para ~1 km).
+
+Não muda nada no mapa da trajetória, nos instrumentos, nos gráficos no tempo nem no que é
+gravado na AWS: é só a referência dos cálculos de distância, feita no navegador.
 
 **Sinal × distância.** Cada pacote é um ponto (RSSI pela distância, com a distância em escala
 log). No espaço livre, o RSSI cai com o log da distância, então a página ajusta
@@ -249,12 +277,12 @@ formatos:
 
 Colunas: `voo`, `seq`, `recebido_utc` (hora em que a AWS recebeu), `t_s` (segundos desde o
 primeiro pacote), `data_gps` (horário de Brasília), `lat`, `lon`, `alt_gps_m`, `sats`,
-`alt_bar_m`, `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `tensao_v`,
-`corrente_a`, `rssi_dbm`, `snr_db`, `flags`.
+`alt_bar_m`, `vel_ms`, `roll_graus`, `pitch_graus`, `rumo_mag_graus`, `rssi_dbm`, `snr_db`,
+`flags`.
 
-**Um campo sem dado sai vazio, não zero** (por exemplo, `tensao_v` enquanto o sensor de
-bateria não estiver ligado), para não entrar como um zero falso na análise. A coluna `flags`
-vai junto. O arquivo é UTF-8 com BOM, para o Excel mostrar os acentos.
+**Um campo sem dado sai vazio, não zero** (por exemplo, `lat` e `lon` enquanto o GPS não tem
+posição aprovada), para não entrar como um zero falso na análise. A coluna `flags` vai junto.
+O arquivo é UTF-8 com BOM, para o Excel mostrar os acentos.
 
 Exemplo em Python:
 
@@ -363,7 +391,7 @@ regra antiga.
 1. ~~Estrutura, dados e cartões com os valores atuais~~
 2. ~~Mapa com a trajetória~~
 3. ~~Atitude: horizonte artificial e bússola~~
-4. ~~Gráficos no tempo (altitude, velocidade, atitude, bateria)~~
+4. ~~Gráficos no tempo (altitude, velocidade, atitude, sinal)~~
 5. ~~Enlace LoRa (RSSI, SNR, perdas) e distância até a estação~~
 6. ~~Replay de voos antigos e exportar CSV~~
 7. ~~Publicar (Amplify Hosting), com cabeçalhos de cache e CORS restrito~~
