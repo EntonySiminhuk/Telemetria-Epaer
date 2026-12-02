@@ -96,26 +96,38 @@ Os dois são projetos **ESP-IDF v6.1** independentes, cada um com o seu `CMakeLi
 
 ### Formato da telemetria
 
-O transmissor envia um **pacote binário de 33 bytes** (`pacote_t`, definido em `pacote.h`, que
-é **idêntico** nos dois projetos). Os valores vão como inteiros escalados (por exemplo, o roll
-em centésimos de grau) e há um byte de `flags` que indica quais campos têm dado real. Isso
-reduz o tempo no ar de ~150 ms (texto) para ~72 ms por pacote.
+O transmissor envia um **pacote binário de 33 bytes** (`pacote_t`, versão 2, definido em
+`pacote.h`, que é **idêntico** nos dois projetos), com: contador, data e hora, latitude,
+longitude, satélites, velocidade, roll, pitch, rumo, **altura sobre o solo** e **aceleração
+nos 3 eixos**. Os valores vão como inteiros escalados (por exemplo, o roll em centésimos de
+grau) e há um byte de `flags` que indica quais campos têm dado real.
 
-O receptor decodifica o pacote e imprime na serial **a mesma linha `TLM:` de antes**, então o
-parser do dashboard não muda:
+A **altura sobre o solo** é a fusão do barômetro com o GPS, feita no transmissor: o barômetro
+dá a variação rápida e precisa, e o GPS corrige devagar a deriva do barômetro. O zero é o lugar
+onde o transmissor foi ligado, então **ligue a placa no chão**. Detalhes em
+[transmissor/README.md, seção "Altura sobre o solo"](transmissor/README.md#altura-sobre-o-solo).
+
+O receptor decodifica o pacote e imprime na serial as linhas `TLM:` e `EXT:` **no mesmo formato
+da versão 1**, para o dashboard continuar funcionando sem alteração. A altura sobre o solo vai no
+campo `ALT_BAR`, e os campos que deixaram de ser enviados (`ALT` do GPS, tensão e corrente) vão
+zerados. A aceleração sai numa linha nova, `ACC:`:
 
 ```
 TLM:CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR - RSSI,SNR
-TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
+TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,0.0,9 - 1.4,6.6,285.0,25.30 - -48,12.5
+EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS
+EXT:42,12.35,0.00,0.00,191
+ACC:CONTADOR,AX_G,AY_G,AZ_G
+ACC:42,0.012,-0.034,1.002
 ```
 
-Os campos novos (velocidade GPS, tensão, corrente e flags) saem em uma linha separada
-`EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS`. A descrição completa dos campos, as regras de
-interpretação e um exemplo de leitura em Python estão em
-[receptor/README.md, seção "Formato da telemetria"](receptor/README.md#formato-da-telemetria).
+A descrição completa dos campos, as regras de interpretação e um exemplo de leitura em Python
+estão em [receptor/README.md, seção "Formato da telemetria"](receptor/README.md#formato-da-telemetria).
 
 > Transmissor, receptor e dashboard dependem do mesmo formato. Qualquer mudança em
 > `pacote.h` deve alterar os projetos **no mesmo commit** e subir `PACOTE_VERSAO`.
+> Transmissor e receptor precisam ser gravados juntos: um receptor na versão 1 descarta os
+> pacotes da versão 2 (e vice-versa).
 
 ### Compilar e gravar
 
