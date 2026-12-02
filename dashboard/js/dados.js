@@ -3,16 +3,36 @@
 
 import { API_URL, INTERVALO_MS, MAX_POR_PEDIDO, TIMEOUT_MS } from "./config.js";
 
-// Bits de `flags`, iguais aos PKT_F_* de pacote.h
+// Bits de `flags` do pacote versao 2 (DADOS_PARA_DASHBOARD.md, na raiz do repositorio).
+// O bit 6 (64) era tensao/corrente na versao 1 e nao e mais usado.
 export const FLAGS = {
-  POSICAO: 1 << 0,   // lat, lon e alt aprovados pelo filtro do GPS
-  GPS_VIVO: 1 << 1,  // GPS mandando dados (data e sats validos)
+  POSICAO: 1 << 0,   // latitude e longitude validas
+  GPS_VIVO: 1 << 1,  // GPS mandando dados (data/hora e satelites validos)
   IMU: 1 << 2,       // roll e pitch validos
-  RUMO: 1 << 3,      // rumo magnetico valido
-  ALT_BAR: 1 << 4,   // altitude barometrica valida
-  VEL: 1 << 5,       // velocidade GPS valida
-  POTENCIA: 1 << 6,  // tensao e corrente validas
+  RUMO: 1 << 3,      // rumo valido
+  ALT_SOLO: 1 << 4,  // altura sobre o solo valida (na versao 1: altitude barometrica)
+  VEL: 1 << 5,       // velocidade valida
+  ACC: 1 << 7,       // aceleracao (ax, ay, az) valida
 };
+
+// Altura sobre o solo em metros (0 = onde o transmissor ligou), ou null sem dado.
+// Versao 2 manda `alt_solo`; voos antigos (versao 1) mandavam o mesmo dado como `alt_bar`.
+export function altSolo(p) {
+  if (!temFlag(p, FLAGS.ALT_SOLO)) {
+    return null;
+  }
+  const valor = p.alt_solo ?? p.alt_bar;
+  return Number.isFinite(valor) ? valor : null;
+}
+
+// Aceleracao em g nos tres eixos e a carga (modulo do vetor), ou null sem dado.
+// X = para a frente, Y = para a esquerda, Z = para cima. Parado e nivelado: carga ~ 1 g.
+export function aceleracao(p) {
+  if (!temFlag(p, FLAGS.ACC) || ![p.ax, p.ay, p.az].every(Number.isFinite)) {
+    return null;
+  }
+  return { ax: p.ax, ay: p.ay, az: p.az, carga: Math.hypot(p.ax, p.ay, p.az) };
+}
 
 // "Agora" da pagina. Ao vivo e o relogio do computador; no replay, o replay troca
 // `agora` pelo instante que esta sendo reproduzido (assim "ha 2 s" e "sem sinal" continuam
@@ -64,6 +84,8 @@ export class DadosVoo {
     this.ultimoSeq = null;
     this.perdidos = 0;     // saltos no contador do pacote
     this.reinicios = 0;    // contador voltou para tras: transmissor reiniciado
+    this.altMax = null;    // maior altura sobre o solo do voo (m)
+    this.cargaMax = null;  // maior carga do voo (g)
   }
 
   // Acrescenta os pontos novos e devolve quantos entraram de fato
@@ -88,6 +110,14 @@ export class DadosVoo {
         this.ultimoSeq = ponto.seq;
       }
       this.ultimoTs = ponto.ts;
+      const alt = altSolo(ponto);
+      if (alt !== null && (this.altMax === null || alt > this.altMax)) {
+        this.altMax = alt;
+      }
+      const acc = aceleracao(ponto);
+      if (acc && (this.cargaMax === null || acc.carga > this.cargaMax)) {
+        this.cargaMax = acc.carga;
+      }
       this.pontos.push(ponto);
       entraram += 1;
     }
@@ -100,6 +130,22 @@ export class DadosVoo {
 
   get recebidos() {
     return this.pontos.length;
+  }
+
+  // Pacotes recebidos por segundo nos ultimos 10 s do voo (o receptor real manda ~4,5/s)
+  get taxa() {
+    const ultimo = this.ultimo;
+    if (!ultimo) {
+      return null;
+    }
+    let n = 0;
+    let primeiroTs = ultimo.ts;
+    for (let i = this.pontos.length - 1; i >= 0 && this.pontos[i].ts >= ultimo.ts - 10_000; i -= 1) {
+      n += 1;
+      primeiroTs = this.pontos[i].ts;
+    }
+    const segundos = (ultimo.ts - primeiroTs) / 1000;
+    return n >= 2 && segundos > 0 ? (n - 1) / segundos : null;
   }
 
   get perdaPct() {

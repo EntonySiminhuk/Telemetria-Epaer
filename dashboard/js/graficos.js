@@ -1,8 +1,8 @@
 // Parte 4: graficos no tempo (Chart.js, carregado como global `Chart` no index.html).
 //
 // Regras seguidas (guia de visualizacao de dados):
-// - Um grafico por grandeza. Nunca dois eixos verticais no mesmo grafico: tensao (V) e
-//   corrente (A) ficam em graficos separados.
+// - Um grafico por grandeza. Nunca dois eixos verticais no mesmo grafico: RSSI (dBm) e
+//   SNR (dB) ficam em graficos separados.
 // - Cores por serie em ordem fixa (serie 1 azul, serie 2 laranja), validadas para
 //   daltonismo nos dois temas. A cor segue a serie, nunca a posicao.
 // - Com duas series: legenda + nome curto no fim de cada linha. Textos usam as cores de
@@ -11,7 +11,7 @@
 // - A tabela "ultimos pacotes" e a alternativa acessivel aos graficos.
 // - Eixo x = tempo desde o primeiro pacote do voo ("T+ mm:ss").
 
-import { FLAGS, temFlag } from "./dados.js";
+import { aceleracao, altSolo, FLAGS, temFlag } from "./dados.js";
 
 const LINHAS_TABELA = 20;
 const CHAVE_JANELA = "epaer.graficos.janela";
@@ -19,22 +19,11 @@ const CHAVE_JANELA = "epaer.graficos.janela";
 // valor(p, ctx) devolve o numero ou null (sem dado: a linha fica interrompida)
 const GRAFICOS = [
   {
-    id: "altitude",
-    titulo: "Altitude",
+    id: "altura",
+    titulo: "Altura sobre o solo",
     unidade: "m",
     casas: 1,
-    series: [
-      {
-        nome: "Barométrica",
-        curto: "Bar.",
-        valor: (p) => (temFlag(p, FLAGS.ALT_BAR) ? p.alt_bar : null),
-      },
-      {
-        nome: "GPS (relativa à partida)",
-        curto: "GPS",
-        valor: (p, ctx) => (temFlag(p, FLAGS.POSICAO) && ctx.altGps0 !== null ? p.alt - ctx.altGps0 : null),
-      },
-    ],
+    series: [{ nome: "Altura (0 = chão)", curto: "Alt.", valor: (p) => altSolo(p) }],
   },
   {
     id: "velocidade",
@@ -54,6 +43,28 @@ const GRAFICOS = [
     ],
   },
   {
+    id: "aceleracao",
+    titulo: "Aceleração por eixo",
+    unidade: "g",
+    casas: 2,
+    semDados: "Sem dados de aceleração neste voo",
+    series: [
+      { nome: "X (para a frente)", curto: "X", valor: (p) => aceleracao(p)?.ax ?? null },
+      { nome: "Y (para a esquerda)", curto: "Y", valor: (p) => aceleracao(p)?.ay ?? null },
+      { nome: "Z (para cima)", curto: "Z", valor: (p) => aceleracao(p)?.az ?? null },
+    ],
+  },
+  {
+    id: "carga",
+    titulo: "Carga (módulo da aceleração)",
+    unidade: "g",
+    casas: 2,
+    semDados: "Sem dados de aceleração neste voo",
+    // 1 g = parado ou voo reto e nivelado: a linha mostra o quanto as manobras se afastam disso
+    limites: [{ y: 1, rotulo: "1 g (parado / voo nivelado)" }],
+    series: [{ nome: "Carga", curto: "g", valor: (p) => aceleracao(p)?.carga ?? null }],
+  },
+  {
     id: "rssi",
     titulo: "Sinal recebido (RSSI)",
     unidade: "dBm",
@@ -71,22 +82,6 @@ const GRAFICOS = [
     yMinimo: -10,
     limites: [{ y: -7.5, rotulo: "Limite de demodulação SF7 (−7,5 dB)" }],
     series: [{ nome: "SNR", curto: "SNR", valor: (p) => (Number.isFinite(p.snr) ? p.snr : null) }],
-  },
-  {
-    id: "tensao",
-    titulo: "Tensão da bateria",
-    unidade: "V",
-    casas: 2,
-    semDados: "Sensor de tensão ainda não ligado",
-    series: [{ nome: "Tensão", curto: "V", valor: (p) => (temFlag(p, FLAGS.POTENCIA) ? p.tensao : null) }],
-  },
-  {
-    id: "corrente",
-    titulo: "Corrente da bateria",
-    unidade: "A",
-    casas: 1,
-    semDados: "Sensor de corrente ainda não ligado",
-    series: [{ nome: "Corrente", curto: "A", valor: (p) => (temFlag(p, FLAGS.POTENCIA) ? p.corrente : null) }],
   },
 ];
 
@@ -115,7 +110,7 @@ export function lerCores() {
   const estilo = getComputedStyle(document.documentElement);
   const ler = (nome) => estilo.getPropertyValue(nome).trim();
   return {
-    series: [ler("--serie-1"), ler("--serie-2")],
+    series: [ler("--serie-1"), ler("--serie-2"), ler("--serie-3")],
     grade: ler("--grade"),
     eixo: ler("--eixo"),
     textoEixo: ler("--texto-eixo"),
@@ -194,7 +189,7 @@ export const pluginLimites = {
       ctx.lineTo(right, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.font = `500 10px ${Chart.defaults.font.family}`;
+      ctx.font = `600 12px ${Chart.defaults.font.family}`;
       ctx.fillStyle = opcoes.corTexto;
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
@@ -227,11 +222,11 @@ const pluginRotulos = {
     });
     rotulos.sort((a, b) => a.y - b.y);
     for (let i = 1; i < rotulos.length; i += 1) {
-      rotulos[i].y = Math.max(rotulos[i].y, rotulos[i - 1].y + 13);
+      rotulos[i].y = Math.max(rotulos[i].y, rotulos[i - 1].y + 15);
     }
     const ctx = chart.ctx;
     ctx.save();
-    ctx.font = `600 11px ${opcoes.fonte}`;
+    ctx.font = `600 13px ${opcoes.fonte}`;
     ctx.fillStyle = opcoes.cor;
     ctx.textBaseline = "middle";
     for (const r of rotulos) {
@@ -257,6 +252,7 @@ export class GraficosVoo {
 
     this.fonte = getComputedStyle(document.body).fontFamily;
     Chart.defaults.font.family = this.fonte;
+    Chart.defaults.font.size = 13; // eixos, dicas e titulos dos graficos (o padrao, 12 px, fica miudo)
     this.cores = lerCores();
 
     const salva = lerPreferencia(CHAVE_JANELA);
@@ -321,27 +317,38 @@ export class GraficosVoo {
     }
     this.sujo = false;
 
+    // Monta os pontos novos de cada serie fora do Chart.js e entrega de uma vez.
+    // O Chart.js "vigia" o array de dados: cada push reorganiza a lista interna inteira,
+    // entao abrir um voo de 1 h (16 mil pacotes) ponto a ponto levava ~7 s; em bloco, ~0,3 s.
+    const blocos = this.graficos.map((g) => g.def.series.map(() => []));
     for (const p of novos) {
       if (this.t0 === null) {
         this.t0 = p.ts;
       }
-      if (this.ctx.altGps0 === null && temFlag(p, FLAGS.POSICAO) && Number.isFinite(p.alt)) {
-        this.ctx.altGps0 = p.alt;
-      }
       const x = (p.ts - this.t0) / 1000;
       this.ultimoX = x;
-      for (const g of this.graficos) {
+      this.graficos.forEach((g, ig) => {
         g.def.series.forEach((serie, i) => {
           const y = serie.valor(p, this.ctx);
           const valido = Number.isFinite(y);
-          g.grafico.data.datasets[i].data.push({ x, y: valido ? y : null });
+          blocos[ig][i].push({ x, y: valido ? y : null });
           if (valido) {
             g.temDados = true;
           }
         });
-      }
+      });
       this.ultimos.push({ x, p });
     }
+    this.graficos.forEach((g, ig) => {
+      g.grafico.data.datasets.forEach((dataset, i) => {
+        const bloco = blocos[ig][i];
+        if (bloco.length > 50) {
+          dataset.data = dataset.data.concat(bloco); // array novo: o Chart.js reindexa uma vez so
+        } else if (bloco.length) {
+          dataset.data.push(...bloco); // poucos pontos (ao vivo): push e mais barato
+        }
+      });
+    });
     if (this.ultimos.length > LINHAS_TABELA) {
       this.ultimos.splice(0, this.ultimos.length - LINHAS_TABELA);
     }
@@ -358,7 +365,7 @@ export class GraficosVoo {
     this.indice = 0;
     this.t0 = null;
     this.ultimoX = 0;
-    this.ctx = { altGps0: null };
+    this.ctx = {}; // estado extra que alguma serie precise guardar ao longo do voo
     this.ultimos = [];
     this.sujo = true; // forca um redesenho mesmo sem pontos (limpa o voo anterior)
     for (const g of this.graficos) {
@@ -419,7 +426,7 @@ export class GraficosVoo {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: "index", intersect: false, axis: "x" },
-        layout: { padding: { top: 4, right: duasSeries ? 44 : 8 } },
+        layout: { padding: { top: 4, right: duasSeries ? 50 : 8 } },
         scales: {
           x: {
             type: "linear",
@@ -516,7 +523,9 @@ export class GraficosVoo {
     const temPontos = this.indice > 0;
     for (const g of this.graficos) {
       let aviso = "";
-      if (!temPontos) {
+      if (!this.voo) {
+        aviso = "Selecione um voo";
+      } else if (!temPontos) {
         aviso = "Aguardando dados";
       } else if (!g.temDados) {
         aviso = g.def.semDados ?? "Sem dados deste sensor no voo";

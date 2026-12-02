@@ -4,7 +4,7 @@
 // URL da funcao Lambda epaer-api (us-east-2)
 export const API_URL = "https://rkoptfhmy5ztjdamhbv7tc6mli0uffeu.lambda-url.us-east-2.on.aws/";
 
-// Intervalo entre consultas de pontos novos (o receptor manda 2 pacotes/s)
+// Intervalo entre consultas de pontos novos (o receptor manda ~4,5 pacotes/s: chegam ~4 por consulta)
 export const INTERVALO_MS = 1000;
 
 // Intervalo para atualizar a lista de voos (e trocar para um voo novo, se "seguir" estiver marcado)

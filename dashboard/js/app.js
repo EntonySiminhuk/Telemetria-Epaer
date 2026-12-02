@@ -1,7 +1,7 @@
 // Liga a camada de dados (dados.js) aos elementos da pagina.
 
 import { AO_VIVO_S, LISTA_VOOS_MS, PARADO_S } from "./config.js";
-import { FLAGS, listarVoos, Monitor, relogio, temFlag } from "./dados.js";
+import { aceleracao, altSolo, FLAGS, listarVoos, Monitor, relogio, temFlag } from "./dados.js";
 import { Replay } from "./replay.js";
 import { baixarCsv } from "./exportar.js";
 import { MapaVoo } from "./mapa.js";
@@ -70,19 +70,22 @@ function texto(id, valor) {
 function renderizarCartoes(voo) {
   const p = voo?.ultimo;
   if (!p) {
-    for (const id of ["v-alt-bar", "v-vel", "v-roll", "v-pitch", "v-rumo", "v-sats", "v-tensao", "v-rssi",
-      "d-vel", "d-atitude", "d-gps", "d-bateria", "d-sinal", "d-pacotes", "d-ultimo"]) {
+    for (const id of ["v-alt", "v-vel", "v-roll", "v-pitch", "v-rumo", "v-sats", "v-carga", "v-rssi",
+      "d-vel", "d-atitude", "d-gps", "d-sinal", "d-pacotes", "d-ultimo"]) {
       texto(id, "—");
     }
-    texto("v-recebidos", "0");
+    texto("d-alt", "0 = onde o transmissor ligou");
+    texto("d-carga", "Parado e nivelado ≈ 1 g");
+    texto("v-recebidos", voo ? "0" : "—");
     return;
   }
 
   const posicao = temFlag(p, FLAGS.POSICAO);
   const gpsVivo = temFlag(p, FLAGS.GPS_VIVO);
 
-  texto("v-alt-bar", temFlag(p, FLAGS.ALT_BAR) ? num(p.alt_bar, 1) : "—");
-  texto("d-alt-bar", posicao ? `GPS: ${num(p.alt, 0)} m acima do mar` : "GPS: sem posição");
+  const alt = altSolo(p);
+  texto("v-alt", alt !== null ? num(alt, 1) : "—");
+  texto("d-alt", voo.altMax !== null ? `Máx. no voo: ${num(voo.altMax, 1)} m` : "Sem dado de altura");
 
   const temVel = temFlag(p, FLAGS.VEL);
   texto("v-vel", temVel ? num(p.vel, 1) : "—");
@@ -101,9 +104,13 @@ function renderizarCartoes(voo) {
     texto("d-gps", gpsVivo ? "Sem posição aprovada" : "GPS sem dados");
   }
 
-  const temPotencia = temFlag(p, FLAGS.POTENCIA);
-  texto("v-tensao", temPotencia ? num(p.tensao, 2) : "—");
-  texto("d-bateria", temPotencia ? `Corrente: ${num(p.corrente, 1)} A` : "Sensor ainda não ligado");
+  // Carga em g = modulo da aceleracao (parado ~1 g; curvas e manobras aumentam)
+  const acc = aceleracao(p);
+  texto("v-carga", acc ? num(acc.carga, 2) : "—");
+  texto("d-carga", acc
+    ? `X ${comSinal(acc.ax, 2)} · Y ${comSinal(acc.ay, 2)} · Z ${comSinal(acc.az, 2)} g`
+      + `\nMáx. no voo: ${num(voo.cargaMax, 2)} g`
+    : "Sem dado de aceleração");
 
   texto("v-rssi", Number.isFinite(p.rssi) ? String(p.rssi) : "—");
   texto("d-sinal", Number.isFinite(p.snr) ? `SNR ${num(p.snr, 1)} dB` : "—");
@@ -113,13 +120,23 @@ function renderizarCartoes(voo) {
   if (voo.reinicios) {
     pacotes += ` · TX reiniciou ${voo.reinicios}×`;
   }
+  const taxa = voo.taxa;
+  if (taxa !== null) {
+    pacotes += `\n${num(taxa, 1)} pacotes/s (últimos 10 s)`;
+  }
   texto("d-pacotes", pacotes);
 
   // p.data vem como "DD/MM/AAAA HH:MM:SS"; no cartao basta "DD/MM HH:MM:SS"
   const seq = Number.isInteger(p.seq) ? `Pacote #${p.seq}` : "Pacote sem contador";
   const comHoraGps = typeof p.data === "string" && p.data.length >= 19 && !p.data.startsWith("00/");
   const quando = comHoraGps ? `GPS: ${p.data.slice(0, 5)} ${p.data.slice(11)}` : `Recebido: ${hora(p.ts)}`;
-  texto("d-ultimo", `${seq}\n${quando}`);
+  // Tempo de voo: do primeiro pacote do voo ate este ("2:25", ou "1:02:05" acima de 1 h)
+  const duracao = Math.max(0, Math.floor((p.ts - voo.pontos[0].ts) / 1000));
+  const h = Math.floor(duracao / 3600);
+  const m = Math.floor((duracao % 3600) / 60);
+  const s = String(duracao % 60).padStart(2, "0");
+  const tempoVoo = h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+  texto("d-ultimo", `${seq} · ${quando}\nTempo de voo: ${tempoVoo}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -170,7 +187,7 @@ function renderizarEstado() {
     mensagem = "Aguardando dados…";
   } else {
     classe = "carregando";
-    mensagem = "Carregando…";
+    mensagem = "Nenhum voo selecionado";
   }
 
   caixa.className = `estado estado--${classe}`;
@@ -190,7 +207,13 @@ function mostrarAviso(mensagem) {
 }
 
 function preencherSelect(voos, selecionado) {
+  // Primeira opcao fixa: nenhum voo carregado ate o usuario escolher um
+  const nenhum = document.createElement("option");
+  nenhum.value = "";
+  nenhum.disabled = true;
+  nenhum.textContent = voos.length ? "Selecione um voo" : "Nenhum voo gravado";
   selVoo.replaceChildren(
+    nenhum,
     ...voos.map((v) => {
       const opcao = document.createElement("option");
       opcao.value = v.voo;
@@ -199,12 +222,13 @@ function preencherSelect(voos, selecionado) {
     }),
   );
   selVoo.disabled = voos.length === 0;
-  if (selecionado) {
-    selVoo.value = selecionado;
-  }
+  selVoo.value = selecionado ?? "";
 }
 
 function trocarVoo(id) {
+  if (!id) {
+    return;
+  }
   erroApi = null;
   replay.sair({ avisar: false }); // o monitor ja vai redesenhar com o voo novo
   monitor.iniciar(id);
@@ -227,11 +251,12 @@ async function carregarVoos({ maisRecente }) {
   }
   mostrarAviso("");
 
-  const atual = monitor.voo?.id;
-  const existe = voos.some((v) => v.voo === atual);
-  const alvo = maisRecente || !existe ? voos[0].voo : atual;
+  // Sem "seguir o mais recente", nada e carregado sozinho: fica o voo que o usuario
+  // escolheu, ou "Selecione um voo" se ele ainda nao escolheu nenhum.
+  const atual = monitor.voo?.id ?? null;
+  const alvo = maisRecente ? voos[0].voo : atual;
   preencherSelect(voos, alvo);
-  if (alvo !== atual) {
+  if (alvo && alvo !== atual) {
     trocarVoo(alvo);
   }
 }
@@ -401,6 +426,9 @@ const monitor = new Monitor({
 });
 
 selVoo.addEventListener("change", () => {
+  if (!selVoo.value) {
+    return; // "Selecione um voo" nao e um voo
+  }
   // Escolher um voo na mao desliga o "seguir", senao a pagina pularia de volta
   chkSeguir.checked = false;
   trocarVoo(selVoo.value);
@@ -414,6 +442,9 @@ chkSeguir.addEventListener("change", () => {
 
 $("btn-atualizar").addEventListener("click", () => carregarVoos({ maisRecente: chkSeguir.checked }));
 
-carregarVoos({ maisRecente: true });
+// Ao abrir: so a lista de voos. Nenhum voo e carregado ate o usuario escolher um
+// (ou marcar "Seguir o voo mais recente").
+renderizarTudo(null);
+carregarVoos({ maisRecente: chkSeguir.checked });
 setInterval(() => carregarVoos({ maisRecente: chkSeguir.checked }), LISTA_VOOS_MS);
 setInterval(renderizarEstado, 500);
