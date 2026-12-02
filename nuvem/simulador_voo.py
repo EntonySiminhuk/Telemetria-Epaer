@@ -47,7 +47,6 @@ def simular(duracao):
     leste = norte = alt = 0.0
     rumo = 90.0
     vel = 0.0
-    tensao = 12.6
     passos = int(duracao / DT)
     for i in range(passos):
         t = i * DT
@@ -78,8 +77,6 @@ def simular(duracao):
 
         roll = (giro * 25 / 7.2 if vel > 5 else 0.0) + random.uniform(-1.5, 1.5)
         pitch = -subida * 2 + random.uniform(-1.0, 1.0)  # positivo = frente desce
-        corrente = 12.0 + random.uniform(-1, 1) if vel > 1 else 0.5
-        tensao = max(10.5, tensao - corrente * DT / 3600 * 0.8)
 
         distancia = math.hypot(leste, norte)
         rssi = -40 - 20 * math.log10(max(distancia, 1.0)) + random.uniform(-3, 3)
@@ -96,9 +93,7 @@ def simular(duracao):
             "rumo": round(rumo, 1),
             "alt_bar": round(alt + random.uniform(-0.05, 0.05), 2),
             "vel": round(vel, 2),
-            "tensao": round(tensao, 2),
-            "corrente": round(corrente, 2),
-            "flags": 127,  # todos os campos validos (o receptor real manda 63 sem o sensor de bateria)
+            "flags": 63,  # posicao, GPS, IMU, rumo, altitude barometrica e velocidade (sem bateria)
             "rssi": round(rssi),
             "snr": round(snr, 1),
         }

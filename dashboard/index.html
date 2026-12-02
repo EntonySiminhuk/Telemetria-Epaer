@@ -27,11 +27,11 @@
     <div class="controles">
       <label class="rotulo" for="sel-voo">Voo</label>
       <select id="sel-voo" disabled>
-        <option>Carregando…</option>
+        <option value="" selected disabled>Carregando a lista…</option>
       </select>
       <button id="btn-atualizar" type="button">Atualizar lista</button>
       <label class="marcar">
-        <input type="checkbox" id="chk-seguir" checked>
+        <input type="checkbox" id="chk-seguir">
         Seguir o voo mais recente
       </label>
       <button id="btn-replay" type="button" disabled>Rever voo</button>
@@ -52,7 +52,7 @@
 
     <div id="estado" class="estado estado--carregando" role="status" aria-live="polite">
       <span class="ponto" aria-hidden="true"></span>
-      <span id="estado-texto">Carregando…</span>
+      <span id="estado-texto">Nenhum voo selecionado</span>
     </div>
   </header>
 
@@ -106,9 +106,9 @@
       </article>
 
       <article class="cartao">
-        <h2>Bateria</h2>
-        <p class="valor"><span id="v-tensao">—</span><small>V</small></p>
-        <p class="detalhe" id="d-bateria">—</p>
+        <h2>Tempo de voo</h2>
+        <p class="valor"><span id="v-tempo-voo">—</span><small id="u-tempo-voo"></small></p>
+        <p class="detalhe" id="d-tempo-voo">Desde o primeiro pacote</p>
       </article>
 
       <article class="cartao">
@@ -131,7 +131,7 @@
     </section>
 
     <div class="linha-principal">
-    <section class="painel" aria-labelledby="titulo-mapa">
+    <section class="painel painel--mapa" aria-labelledby="titulo-mapa">
       <div class="painel-topo">
         <h2 id="titulo-mapa">Trajetória</h2>
         <div class="painel-acoes">

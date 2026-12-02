@@ -164,6 +164,8 @@ export class InstrumentosAtitude {
     this.semImu = h.querySelector(".sem-dados");
     this.cartao = b.querySelector(".b-cartao");
     this.semRumo = b.querySelector(".sem-dados");
+    this.textoSemImu = this.semImu.querySelector("text");
+    this.textoSemRumo = this.semRumo.querySelector("text");
 
     this.anguloRoll = null;
     this.anguloCartao = null;
@@ -172,6 +174,9 @@ export class InstrumentosAtitude {
 
   atualizar(voo) {
     const p = voo?.ultimo ?? null;
+    // Sem voo escolhido o aviso nao pode sugerir defeito no sensor
+    this.textoSemImu.textContent = voo ? "Sem dados do GY-91" : "Nenhum voo";
+    this.textoSemRumo.textContent = voo ? "Sem magnetômetro" : "Nenhum voo";
 
     const temImu = p !== null && temFlag(p, FLAGS.IMU) && Number.isFinite(p.roll) && Number.isFinite(p.pitch);
     mostrar(this.semImu, !temImu);
@@ -185,7 +190,7 @@ export class InstrumentosAtitude {
       this.el.textoPitch.textContent = descreverPitch(p.pitch);
     } else {
       this.el.textoRoll.textContent = "—";
-      this.el.textoPitch.textContent = p ? "GY-91 sem dados" : "Aguardando dados";
+      this.el.textoPitch.textContent = p ? "GY-91 sem dados" : voo ? "Aguardando dados" : "Selecione um voo";
     }
 
     const temRumo = p !== null && temFlag(p, FLAGS.RUMO) && Number.isFinite(p.rumo);
