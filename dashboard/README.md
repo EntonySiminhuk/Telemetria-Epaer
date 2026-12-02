@@ -10,6 +10,9 @@ Receptor --MQTT--> IoT Core (epaer/telemetria) --regra--> DynamoDB (epaer-teleme
 Esta página --a cada 1 s, só os pontos novos--> Lambda epaer-api
 ```
 
+**Online:** https://main.dw0xmioifo49q.amplifyapp.com (AWS Amplify Hosting, us-east-2). Veja
+[Publicar online](#publicar-online-aws-amplify) para atualizar a página publicada.
+
 ## Rodar no computador
 
 A página não abre com dois cliques no `index.html`: o navegador bloqueia os módulos
@@ -46,7 +49,7 @@ para o Windows automaticamente. Para parar o servidor, use `Ctrl+C` no terminal.
 
 | Opção | Para quê |
 |---|---|
-| `--porta 9000` | Usar outra porta, se a 8123 estiver ocupada |
+| `--porta 9000` | Usar outra porta, se a 8123 estiver ocupada. **A página abre, mas não recebe dados**, porque a API só aceita `localhost:8123` e `127.0.0.1:8123` (veja [CORS](#cors-quem-pode-ler-a-api-pelo-navegador)). Para usar outra porta de vez, inclua a nova origem em `nuvem/lambda_api/cors.json` e aplique. |
 | `--rede` | Abrir a página em outro aparelho da mesma rede, como o celular, em `http://<IP do PC>:8123`. No Windows, o firewall pede permissão na primeira vez. |
 
 ### Voo simulado (para testar sem o avião)
@@ -261,6 +264,100 @@ voo = pd.read_csv("telemetria_sim-parte5.csv")
 print(voo[["t_s", "alt_bar_m", "vel_ms", "rssi_dbm"]].describe())
 ```
 
+## Publicar online (AWS Amplify)
+
+O dashboard está publicado no **AWS Amplify Hosting**, no mesmo projeto AWS do resto do
+sistema (us-east-2):
+
+| Item | Valor |
+|---|---|
+| Endereço | https://main.dw0xmioifo49q.amplifyapp.com |
+| App | `epaer-dashboard` (id `dw0xmioifo49q`), branch `main` |
+| Tipo | Publicação manual: um `.zip` com os arquivos da pasta `dashboard/` |
+| Custo | Dentro do plano gratuito |
+
+O Amplify só entrega os arquivos da página (HTML, CSS e JS) por HTTPS. Os dados continuam vindo
+da Lambda `epaer-api`, direto do navegador de quem abre a página, como no computador.
+
+### Atualizar a página publicada
+
+Depois de alterar algo em `dashboard/`, na pasta raiz do repositório (PowerShell, com o login
+da AWS CLI feito):
+
+```powershell
+.\nuvem\publicar_dashboard.ps1
+```
+
+Se o PowerShell recusar rodar scripts:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\nuvem\publicar_dashboard.ps1
+```
+
+O script [nuvem/publicar_dashboard.ps1](../nuvem/publicar_dashboard.ps1):
+
+1. Monta um `.zip` só com `index.html`, `estilo.css` e `js/`. O `README.md` e o `servir.py`
+   não são publicados.
+2. Reaplica os cabeçalhos de [nuvem/amplify-cabecalhos.yml](../nuvem/amplify-cabecalhos.yml).
+3. Envia o `.zip` ao Amplify e espera terminar (leva uns 20 s). No fim, mostra o endereço.
+
+Se der erro de credencial, o login expirou (vale 12 h): `aws login --profile utfpr-projeto`.
+
+A publicação é manual de propósito: não depende do GitHub nem de permissão no repositório.
+Se o grupo quiser publicar a cada `git push`, dá para conectar o Amplify ao repositório
+depois (pasta base `dashboard`, sem comando de build).
+
+### Cabeçalhos de cache
+
+Por padrão, uma hospedagem guarda os arquivos em cache. Aí, depois de uma atualização, quem já
+tinha aberto a página continuaria com os `.js` antigos, misturados com o HTML novo. O arquivo
+[nuvem/amplify-cabecalhos.yml](../nuvem/amplify-cabecalhos.yml) faz o Amplify mandar, em
+todos os arquivos:
+
+- `Cache-Control: no-cache`: o navegador confere com o servidor antes de usar uma cópia
+  guardada, então uma atualização aparece no próximo F5. No teste, o Amplify respondeu 200
+  em vez de 304, ou seja, a página (~100 KB) é baixada de novo a cada carregamento, sem
+  impacto prático.
+- `X-Content-Type-Options: nosniff`: o navegador respeita o tipo de cada arquivo (um `.js` só
+  roda se vier como JavaScript). É uma proteção básica.
+
+### CORS: quem pode ler a API pelo navegador
+
+O dashboard é uma página de um endereço (`...amplifyapp.com`) lendo dados de **outro**
+endereço (`...lambda-url...on.aws`). Por segurança, o navegador só entrega a resposta para o
+JavaScript da página se o servidor da API disser que aquele site pode lê-la, com o cabeçalho
+`Access-Control-Allow-Origin`. Esse mecanismo é o **CORS** (*Cross-Origin Resource Sharing*).
+
+- **Antes** a Lambda respondia `*` (qualquer site). Uma página de qualquer pessoa poderia usar
+  a sua API para mostrar os seus voos, e cada acesso dela gastaria invocações da sua Lambda.
+- **Agora** ela só autoriza as origens de
+  [nuvem/lambda_api/cors.json](../nuvem/lambda_api/cors.json):
+
+| Origem autorizada | Para quê |
+|---|---|
+| `https://main.dw0xmioifo49q.amplifyapp.com` | A página publicada |
+| `http://localhost:8123` e `http://127.0.0.1:8123` | Desenvolvimento com o `servir.py` (o navegador trata os dois como endereços diferentes) |
+
+Testado: as três origens recebem os dados. De `https://example.com`, o navegador **bloqueia**
+a leitura ("Failed to fetch").
+
+**O que o CORS não faz:** ele é uma regra que **o navegador** obedece. `curl`, Python ou
+qualquer programa fora do navegador continuam lendo a URL normalmente, porque a API não tem
+login. Os dados de voo continuam públicos para quem tiver a URL. O CORS só impede que
+**outros sites** usem a API dentro do navegador dos visitantes deles. Se um dia for preciso
+esconder os dados, o caminho é exigir autenticação na Lambda (por exemplo, com o Cognito).
+Enquanto a API só lê telemetria de aeromodelo, isso não é necessário.
+
+Para mudar as origens (outro endereço do Amplify, outra porta local), edite o `cors.json` e
+aplique:
+
+```powershell
+aws lambda update-function-url-config --function-name epaer-api --cors file://nuvem/lambda_api/cors.json --profile utfpr-projeto --region us-east-2
+```
+
+A mudança leva de 1 a 2 minutos para valer. Antes disso, a API ainda pode responder com a
+regra antiga.
+
 ## Partes
 
 1. ~~Estrutura, dados e cartões com os valores atuais~~
@@ -269,4 +366,4 @@ print(voo[["t_s", "alt_bar_m", "vel_ms", "rssi_dbm"]].describe())
 4. ~~Gráficos no tempo (altitude, velocidade, atitude, bateria)~~
 5. ~~Enlace LoRa (RSSI, SNR, perdas) e distância até a estação~~
 6. ~~Replay de voos antigos e exportar CSV~~
-7. Publicar (Amplify Hosting ou Vercel)
+7. ~~Publicar (Amplify Hosting), com cabeçalhos de cache e CORS restrito~~
