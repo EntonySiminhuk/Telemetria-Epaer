@@ -1,5 +1,17 @@
 {
-    "idf.currentSetup": "B:\\PROGRAMAS\\esp\\.espressif\\v6.1\\esp-idf",
+    "idf.currentSetup": "C:\\esp\\.espressif\\v6.1\\esp-idf",
     "idf.flashType": "UART",
-    "idf.port": "COM10"
+    "idf.port": "COM14",
+    "idf.openOcdConfigs": [
+        "board/esp32s3-builtin.cfg"
+    ],
+    "idf.customExtraVars": {
+        "IDF_TARGET": "esp32s3"
+    },
+    "clangd.path": "C:\\Espressif\\tools\\esp-clangd\\esp-21.1.3_20260408\\esp-clangd\\bin\\clangd.exe",
+    "clangd.arguments": [
+      "--background-index",
+      "--query-driver=**",
+      "--compile-commands-dir=c:\\Espressif\\projetos\\Telemetria-Epaer-atualizado\\Telemetria-Epaer-main\\transmissor\\build"
+    ]
 }

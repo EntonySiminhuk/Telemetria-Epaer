@@ -4,6 +4,8 @@ GET ?voo=<id>&desde=<ts>  -> pontos do voo com ts > desde (ts em ms, gravado pel
 GET (sem parametros)      -> lista de voos: id, quantidade de pontos, primeiro e ultimo ts
 
 Os cabecalhos de CORS ficam na configuracao da URL da funcao: nao repetir aqui.
+Configuracao: 512 MB e timeout de 15 s. Com 128 MB/3 s, abrir um voo inteiro
+(~2700 pontos) estourava o tempo e a URL respondia 502.
 """
 
 import json

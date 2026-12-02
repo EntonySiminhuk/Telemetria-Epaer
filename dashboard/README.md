@@ -102,6 +102,63 @@ Se aparecer erro de credencial, o login expirou (vale 12 horas). Renove com
 No WSL não há AWS CLI nem `uv` instalados. Para rodar o simulador lá, seria preciso instalar os
 dois e fazer o `aws login` também dentro do WSL.
 
+## Receptor real: ponte da serial para a AWS
+
+O receptor imprime cada pacote em 3 linhas na serial USB (`TLM:`, `EXT:` e `ACC:`, veja
+[DADOS_PARA_DASHBOARD.md](../DADOS_PARA_DASHBOARD.md)). A ponte
+[nuvem/ponte_serial.py](../nuvem/ponte_serial.py) roda no computador ligado ao receptor, junta as
+3 linhas pelo contador, monta o JSON da versão 2 e publica no IoT Core:
+
+```
+Receptor --USB serial--> ponte_serial.py (PC) --internet--> IoT Core --> DynamoDB --> dashboard
+```
+
+Como o simulador, ela usa o login da AWS CLI do **Windows** (`aws login --profile utfpr-projeto`) e
+roda pelo PowerShell, na pasta raiz do repositório.
+
+```powershell
+uv run nuvem/ponte_serial.py --listar-portas
+uv run nuvem/ponte_serial.py --porta COM10
+```
+
+A primeira linha mostra qual porta COM é o receptor. A segunda começa a publicar; **Ctrl+C**
+para. A porta não pode estar aberta ao mesmo tempo no `idf.py monitor`, no PuTTY ou na IDE.
+
+| Opção | Para quê |
+|---|---|
+| `--porta COM10` | Ler o receptor ao vivo |
+| `--salvar captura.txt` | Junto com `--porta`: grava também as linhas recebidas, para reenviar ou analisar depois |
+| `--arquivo captura.txt` | Reenviar uma captura da serial, no ritmo do receptor (`--ritmo`, padrão 4,5 pacotes/s) |
+| `--voo nome` | Escolher o nome do voo. Sem isso, o nome é a data e hora do GPS no primeiro pacote (`2026-12-02_16h01`); sem hora do GPS, a do computador |
+| `--prefixo teste-` | Prefixo do nome automático (`teste-2026-12-02_16h01`) |
+| `--manter-voo` | Não abrir um voo novo quando o transmissor reiniciar |
+| `--sem-publicar` | Só mostra o JSON de cada pacote, sem enviar nada (para conferir a leitura) |
+
+O que ela faz sozinha:
+
+- **Ignora** as linhas de log do ESP32 (`I (...)`, `W (...)`, `E (...)`) e as linhas vazias.
+- **Descarta** só o pacote com uma linha cortada ou com contadores trocados, sem misturar dados
+  de pacotes diferentes. O total de linhas descartadas aparece no fim.
+- **Transmissor reiniciado** (o contador volta para trás): abre um voo novo (`…_r1`), porque o zero
+  da altura mudou. A volta de 65535 para 0 não conta como reinício.
+- **Firmware sem a linha `ACC:`** (versão 1): publica sem aceleração.
+- **Internet lenta:** a leitura da serial nunca espera o envio. Os pacotes ficam numa fila e são
+  enviados em ordem; se um envio falhar, ela tenta de novo 3 vezes. A cada 5 s mostra quantos
+  pacotes leu, publicou e tem na fila. No teste, a fila não passou de 1 pacote a 4,5 pacotes/s.
+
+**Exemplo: teste do GPS parado** (`InformacoesGPSParado.txt`, na raiz do repositório, capturado
+em 02/12/2026 com o avião parado, sem voo):
+
+```powershell
+uv run nuvem/ponte_serial.py --arquivo InformacoesGPSParado.txt --prefixo "teste-gps-parado-"
+```
+
+Publicou os 288 pacotes (contador 2186 a 2473, 0 perdidos, ~63 s) como o voo
+`teste-gps-parado-2026-12-02_16h01`. No dashboard aparecem: GPS ligado mas **sem posição**
+(`flags` 158: o mapa e a distância até a estação ficam vazios), 0 a 7 satélites, altura entre −2,8
+e −1,8 m (só a deriva do barômetro, parado) e carga de ~1 g. O pitch ficou entre +19° e +25° o
+teste inteiro: a placa provavelmente estava inclinada ou montada fora do nível.
+
 ## Como funciona
 
 | Arquivo | Conteúdo |
@@ -436,6 +493,22 @@ aws lambda update-function-url-config --function-name epaer-api --cors file://nu
 
 A mudança leva de 1 a 2 minutos para valer. Antes disso, a API ainda pode responder com a
 regra antiga.
+
+### Tempo e memória da Lambda
+
+A `epaer-api` roda com **512 MB e limite de 15 s**. Com o padrão da AWS (128 MB e 3 s), abrir
+um voo inteiro de uma vez estourava o tempo: 2674 pontos levavam mais de 3 s, e a URL da
+função respondia **502**, mostrado no dashboard como "a API respondeu 502". Na Lambda, a CPU
+cresce junto com a memória; com 512 MB, o mesmo voo carrega em cerca de 2 s. Ao vivo o
+problema não aparecia, porque cada pedido traz só os poucos pontos novos.
+
+Se criar a função de novo, aplique a configuração:
+
+```powershell
+aws lambda update-function-configuration --function-name epaer-api --timeout 15 --memory-size 512 --profile utfpr-projeto --region us-east-2
+```
+
+O custo continua dentro do nível gratuito: cada pedido usa menos de 3 s.
 
 ## Partes
 
