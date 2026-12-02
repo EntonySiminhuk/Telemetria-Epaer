@@ -91,7 +91,7 @@ Ao final do semestre, o sistema demonstrará o fluxo IoT completo, da aquisiçã
 | [`transmissor/`](transmissor) | Heltec WiFi LoRa 32 V3 **a bordo do aeromodelo** | Lê o GPS (NEO-6M) e o GY-91 (MPU9250 + BMP280), mostra os dados no display e transmite a telemetria via LoRa 2 vezes por segundo |
 | [`receptor/`](receptor) | Heltec WiFi LoRa 32 V3 **na estação de solo** | Recebe a telemetria via LoRa, confere o formato, conta pacotes perdidos e repassa as linhas pela serial (`TLM:...`) para o dashboard |
 | [`dashboard/`](dashboard) | — (navegador) | Página web com mapa, instrumentos, gráficos, enlace LoRa, replay e CSV. Online em https://main.dw0xmioifo49q.amplifyapp.com |
-| [`nuvem/`](nuvem) | — (AWS) | Código da Lambda `epaer-api`, CORS, simulador de voo e script de publicação do dashboard no Amplify |
+| [`nuvem/`](nuvem) | — (PC e AWS) | **Ponte da serial do receptor para o IoT Core** (`ponte_serial.py`), código da Lambda `epaer-api`, CORS, simulador de voo e script de publicação do dashboard no Amplify |
 
 Os dois são projetos **ESP-IDF v6.1** independentes, cada um com o seu `CMakeLists.txt` e
 `sdkconfig`. Cada pasta tem um README próprio com ligações, funcionamento e configuração.
