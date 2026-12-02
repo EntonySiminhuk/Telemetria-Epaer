@@ -222,10 +222,10 @@ Heltec V3, que precisa usar os mesmos parâmetros de rádio e o mesmo formato de
  Esta placa (transmissor)                                          Outra placa (projeto receptor)
  GPS   -> gps_task -> gps_aceito/gps_ultimo -\
                                               > lora_tx_task ~~~ 915 MHz ~~~> recebe, decodifica e mostra
- GY-91 -> imu_task -> imu_estado_t ----------/   (a cada 500 ms)
+ GY-91 -> imu_task -> imu_estado_t ----------/   (a cada 220 ms)
 ```
 
-A `lora_tx_task` acorda a cada `LORA_INTERVALO_MS` (500 ms) e copia as últimas épocas do
+A `lora_tx_task` acorda a cada `LORA_INTERVALO_MS` (220 ms) e copia as últimas épocas do
 GPS (`gps_aceito` e `gps_ultimo`) e o último estado da IMU (`imu_obter`). As duas cópias
 são protegidas por seção crítica do FreeRTOS. Depois ela monta o pacote binário (`pacote_t`) e envia.
 
@@ -233,53 +233,93 @@ O display mostra `LoRa: #N` (último pacote enviado) na última linha das duas t
 mostra cada pacote enviado:
 
 ```
-I (3679) LORA: #0 enviado (33 bytes, sem posicao: sem fix) lat=0.000000 lon=0.000000 alt=0.0 vel=0.0 m/s roll=1.4 pitch=6.6 rumo=285 altbar=0.00 sats=4 flags=0x1E
+I (3679) LORA: #0 enviado (33 bytes, sem posicao: sem fix) lat=0.000000 lon=0.000000 vel=0.0 m/s roll=1.4 pitch=6.6 rumo=285 alt=0.0 m (baro 0.02, deriva 0.00, medindo o solo pelo GPS) acel=0.02,-0.03,1.00 g sats=4 flags=0x9E
 ```
 
 ### Formato do pacote (binário, 33 bytes)
 
 O pacote é a struct `pacote_t` de [main/pacote.h](main/pacote.h) (**o arquivo é idêntico no
-projeto do receptor**), em little-endian, sem preenchimento (`packed`):
+projeto do receptor**), em little-endian, sem preenchimento (`packed`). Versão 2:
 
 | Offset | Campo | Tipo | Unidade / escala | Quando vai zerado |
 |---|---|---|---|---|
-| 0 | `versao` | `uint8` | `PACOTE_VERSAO` (1); o receptor descarta outra versão | nunca |
+| 0 | `versao` | `uint8` | `PACOTE_VERSAO` (2); o receptor descarta outra versão | nunca |
 | 1 | `seq` | `uint16` | contador, +1 por pacote (volta a 0 depois de 65535) | nunca |
-| 3 | `unix_s` | `uint32` | hora do GPS, segundos Unix (UTC) | `0` sem hora (flag `GPS_VIVO` apagada) |
+| 3 | `unix_s` | `uint32` | data e hora do GPS, segundos Unix (UTC) | `0` sem hora (flag `GPS_VIVO` apagada) |
 | 7 | `lat_e7` | `int32` | graus × 10⁷ (resolução ~1 cm) | `0` sem posição aprovada |
 | 11 | `lon_e7` | `int32` | graus × 10⁷ | `0` sem posição aprovada |
-| 15 | `alt_gps_dm` | `int16` | altitude GPS, decímetros (satura em ±3276,7 m) | `0` sem posição aprovada |
-| 17 | `alt_bar_cm` | `int16` | altitude do BMP280 relativa ao ponto de partida, cm (satura em ±327 m) | `0` sem BMP280 |
-| 19 | `roll_cd` | `int16` | centésimos de grau (positivo: lado direito desce) | `0` sem IMU |
-| 21 | `pitch_cd` | `int16` | centésimos de grau (positivo: frente desce) | `0` sem IMU |
-| 23 | `rumo_cd` | `uint16` | rumo magnético, centésimos de grau, 0–35999 | `0` sem magnetômetro |
-| 25 | `vel_cms` | `uint16` | velocidade sobre o solo (GPS), cm/s | `0` sem posição aprovada |
-| 27 | `tensao_mv` | `uint16` | tensão da bateria, mV | `0` (reservado: sensor ainda não ligado) |
-| 29 | `corrente_10ma` | `int16` | corrente, unidades de 10 mA | `0` (reservado) |
-| 31 | `sats` | `uint8` | satélites usados | `0` se o GPS parou de mandar dados |
+| 15 | `sats` | `uint8` | satélites usados | `0` se o GPS parou de mandar dados |
+| 16 | `vel_cms` | `uint16` | velocidade sobre o solo (GPS), cm/s | `0` sem posição aprovada |
+| 18 | `roll_cd` | `int16` | centésimos de grau (positivo: lado direito desce) | `0` sem IMU |
+| 20 | `pitch_cd` | `int16` | centésimos de grau (positivo: frente desce) | `0` sem IMU |
+| 22 | `rumo_cd` | `uint16` | rumo magnético, centésimos de grau, 0–35999 | `0` sem magnetômetro |
+| 24 | `alt_dm` | `int16` | **altura sobre o solo**, decímetros (satura em ±3276,7 m) | `0` sem barômetro e sem GPS |
+| 26 | `acel_x_mg` | `int16` | aceleração no eixo X do GY-91, mili-g | `0` sem IMU |
+| 28 | `acel_y_mg` | `int16` | eixo Y, mili-g | `0` sem IMU |
+| 30 | `acel_z_mg` | `int16` | eixo Z, mili-g (parado e nivelado: ~1000) | `0` sem IMU |
 | 32 | `flags` | `uint8` | bits abaixo | — |
 
-Bits de `flags` (dizem se o campo tem valor real; **não deduza "sem dado" por valor zero**):
+Bits de `flags` (dizem se o campo tem valor real; **não deduza "sem dado" por valor zero**).
+As posições 0 a 5 são as mesmas da versão 1, que o dashboard já usa:
 
 | Bit | Flag | Significa |
 |---|---|---|
-| 0 | `PKT_F_POSICAO` | lat, lon e alt GPS aprovados pelo filtro |
+| 0 | `PKT_F_POSICAO` | lat e lon aprovados pelo filtro |
 | 1 | `PKT_F_GPS_VIVO` | GPS mandando dados (`unix_s` e `sats` válidos) |
 | 2 | `PKT_F_IMU` | roll e pitch válidos |
 | 3 | `PKT_F_RUMO` | rumo magnético válido |
-| 4 | `PKT_F_ALT_BAR` | altitude barométrica válida |
+| 4 | `PKT_F_ALT` | altura sobre o solo válida |
 | 5 | `PKT_F_VEL` | velocidade GPS válida |
-| 6 | `PKT_F_POTENCIA` | tensão e corrente válidas (ainda sempre apagada) |
+| 6 | — | sem uso (era tensão/corrente na versão 1; o dashboard ainda o lê assim) |
+| 7 | `PKT_F_ACEL` | aceleração X, Y, Z válida |
 
 **"Sem posição aprovada"** = o filtro do GPS rejeitou a época (sem fix, fix 2D, poucos
 satélites, HDOP alto etc.) ou a última aprovada tem mais de `GPS_MAX_IDADE_MS` (1 s). Só
-lat, lon, alt e velocidade zeram; hora e satélites continuam reais para mostrar que o GPS está
+lat, lon e velocidade zeram; hora e satélites continuam reais para mostrar que o GPS está
 vivo. O log do transmissor mostra o motivo (`sem fix`, `fix 2D`, `GPS sem dados`...).
 
-**`alt_gps` × `alt_bar`**: use a altitude GPS só como referência absoluta. Com poucos
-satélites ela varia dezenas de metros com a placa parada. A barométrica varia ~5 cm entre
-leituras, mas **deriva lentamente** com o clima e o aquecimento (~0,5 m em alguns minutos),
-então ligue o transmissor perto da hora do voo.
+**Aceleração**: é a última amostra do MPU (lido a 100 Hz) no instante do envio, nos eixos do
+módulo (X para a frente, Y para a esquerda, Z para cima). Parado e nivelado, mede ~1 g em Z
+(a gravidade). Com o motor ligado, a vibração aparece como ruído nesses valores.
+
+### Altura sobre o solo
+
+A altura enviada no pacote é calculada em [main/altitude.c](main/altitude.c), juntando os dois
+sensores de altitude. Cada um cobre o defeito do outro:
+
+| | Barômetro (BMP280) | GPS (NEO-6M) |
+|---|---|---|
+| Curto prazo | Preciso (~0,1 a 0,3 m) e rápido | Ruidoso (vários metros) |
+| Longo prazo | **Deriva** com temperatura e clima (metros em alguns minutos) | Não deriva |
+
+1. **Zero no solo**: o barômetro já mede a altura em relação ao lugar onde o transmissor foi
+   **ligado**. Por isso, **ligue a placa no chão, no ponto de decolagem**.
+2. **Altitude do solo pelo GPS**: nas primeiras `ALT_REF_AMOSTRAS` leituras boas do GPS
+   (~30 s), mede a altitude do solo em relação ao nível do mar:
+   `solo = média(alt_GPS − altura_barômetro)`. Como a altura do barômetro é descontada, o
+   avião pode decolar antes de essa medição terminar.
+3. **Correção da deriva**: depois disso, `altura_GPS = alt_GPS − solo`. A diferença entre a
+   altura do barômetro e a do GPS passa por um filtro bem lento (`ALT_TAU_DERIVA_S`, 200 s).
+   O ruído do GPS se cancela e sobra só a deriva do barômetro, que é descontada:
+   `altura = altura_barômetro − deriva`.
+
+Só entram no cálculo leituras do GPS aprovadas pelo filtro, com pelo menos `ALT_GPS_MIN_SATS`
+(6) satélites, VDOP até `ALT_GPS_MAX_VDOP` (3) e erro vertical (GST) até `ALT_GPS_MAX_ERRO_M`
+(8 m). Sem GPS, segue só com o barômetro e a última deriva estimada. Sem barômetro, usa só o GPS.
+
+Numa simulação de voo de 12 min, com o barômetro derivando 1 m/min e o GPS com erro de ~3 m,
+o barômetro sozinho chegou ao pouso marcando +10 m, enquanto a fusão ficou dentro de ±1 m na
+maior parte do voo e marcou ~0 m no chão.
+
+> **Limites**: a altura é em relação ao **ponto de decolagem**. Num campo plano isso é a
+> altura sobre o chão. Sobre um morro, a altura real até o terreno é menor, e os dois sensores
+> não enxergam o chão: para isso seria preciso um lidar ou um mapa de relevo. Dentro de casa,
+> a altitude do GPS pode passear dezenas de metros, então **teste a céu aberto**. Os valores de
+> `altitude.h` são pontos de partida, para ajustar com voos reais.
+
+O log mostra a altura enviada e, entre parênteses, a altura pura do barômetro e a deriva
+estimada (`alt=25.3 m (baro 27.10, deriva 1.80)`). Enquanto mede o solo, aparece
+`medindo o solo pelo GPS`. No display, a tela do GY-91 mostra `Alt solo`.
 
 **Para mudar o formato**: edite `pacote.h` nos dois projetos (copie o arquivo), suba
 `PACOTE_VERSAO`, atualize o preenchimento em `lora_tx_task` e a decodificação em
@@ -293,7 +333,7 @@ TCXO de 1,8 V pelo DIO3, chave de antena pelo DIO2, regulador DC-DC, modo LoRa,
 915 MHz, **SF7**, 125 kHz, CR 4/5, **17 dBm**, preâmbulo de 8 símbolos, CRC ligado,
 cabeçalho explícito e sync word `0x1424` (rede privada, o padrão do chip).
 São os mesmos parâmetros de rádio do projeto de teste do GY-91.
-Com esses parâmetros, cada pacote de 33 bytes ocupa o ar por **~72 ms** (~14% do tempo a 2 pacotes/s).
+Com esses parâmetros, cada pacote de 33 bytes ocupa o ar por **~72 ms** (~33% do tempo a ~4,5 pacotes/s).
 
 Pinos internos usados: NSS 8, SCK 9, MOSI 10, MISO 11, RST 12, BUSY 13, DIO1 14.
 
@@ -301,7 +341,7 @@ Pinos internos usados: NSS 8, SCK 9, MOSI 10, MISO 11, RST 12, BUSY 13, DIO1 14.
 
 ## Log em flash
 
-O LoRa leva só 2 pacotes por segundo, então o transmissor grava na flash o que não cabe nele:
+O LoRa leva só ~4,5 pacotes por segundo, então o transmissor grava na flash o que não cabe nele:
 a **IMU a 100 Hz** (aceleração, giroscópio, magnetômetro, roll, pitch, rumo), o **barômetro a
 25 Hz**, **todas as épocas do GPS (5 Hz)**, inclusive as rejeitadas pelo filtro (com o motivo), e o
 número de cada pacote LoRa enviado (para casar com o log do receptor). Tudo com o mesmo
@@ -366,7 +406,8 @@ O download leva ~1 min a 921600 baud (use `-b 460800` se falhar). O script gera 
 | [main/flog.c](main/flog.c) / [flog.h](main/flog.h) / [flog_formato.h](main/flog_formato.h) | Log em flash (partição `flog`) e formato dos registros |
 | [partitions.csv](partitions.csv) | Tabela de partições (8 MB: app 1,5 MB + log 6,4 MB) |
 | [ferramentas/decodifica_log.py](ferramentas/decodifica_log.py) | Converte o log baixado em CSV |
-| [main/pacote.h](main/pacote.h) | Struct `pacote_t` (33 bytes) e flags; idêntico no receptor |
+| [main/pacote.h](main/pacote.h) | Struct `pacote_t` (33 bytes, versão 2) e flags; idêntico no receptor |
+| [main/altitude.c](main/altitude.c) / [main/altitude.h](main/altitude.h) | Altura sobre o solo: fusão barômetro + GPS (C puro, testável no PC) |
 | [main/lora.c](main/lora.c) / [main/lora.h](main/lora.h) | Driver do SX1262 por SPI (só transmissão) e parâmetros do rádio |
 | [main/CMakeLists.txt](main/CMakeLists.txt) | Componentes usados (UART, GPIO, I2C, SPI, timer) e avisos tratados como erro (`-Wall -Wextra -Werror`) |
 | [CMakeLists.txt](CMakeLists.txt) | Projeto com `MINIMAL_BUILD`: compila só os componentes necessários |
@@ -386,7 +427,7 @@ No topo de [main/main.c](main/main.c):
 | `MOSTRAR_NMEA` | 0 | `1` imprime também as sentenças NMEA brutas |
 | `SAIDA_CSV` | 0 | `1` imprime todas as épocas (5 Hz) como linhas `CSV,...` |
 | `GPS_MODELO_DINAMICO` | 6 | Modelo do filtro interno do GPS: 3 pedestre, 4 automotivo, 6/7/8 aéreo < 1g/2g/4g |
-| `LORA_INTERVALO_MS` | 500 | Intervalo entre transmissões (2 pacotes/s) |
+| `LORA_INTERVALO_MS` | 220 | Intervalo entre transmissões (~4,5 pacotes/s) |
 | `TELA_TROCA_MS` | 3000 | Tempo que cada tela do display fica visível |
 | `TELA_ATUALIZA_MS` | 200 | Intervalo de redesenho do display (5 Hz) |
 
