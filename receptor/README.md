@@ -6,8 +6,9 @@ Ele confere cada linha recebida, conta os pacotes perdidos, mostra os dados no d
 e repassa tudo pela **serial** em um formato pronto para o dashboard.
 
 ```
-TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
-TLM:43,12/11/2026 20:55:58,-26.229175,-52.672227,727.8,6 - 1.5,6.6,285.0,0.46 - -47,12.8
+TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,0.0,9 - 1.4,6.6,285.0,25.30 - -48,12.5
+EXT:42,12.35,0.00,0.00,191
+ACC:42,0.012,-0.034,1.002
 I (60292) RX: ===== RESUMO: recebidos 120 | perdidos 0 (0.0%) | corrompidos 0 | RSSI min -59 / med -53 / max -42 dBm | SNR med 12.5 dB =====
 ```
 
@@ -17,8 +18,8 @@ I (60292) RX: ===== RESUMO: recebidos 120 | perdidos 0 (0.0%) | corrompidos 0 | 
 │─────────────────────│
 │Lat: -26.229174      │
 │Lon: -52.672226      │
-│Alt:728 Bar:+0.5     │
-│12/11 20:55:58 Sat:6 │
+│Alt:+25.3 V:12.3     │
+│12/11 20:55:58 Sat:9 │
 │R:+1 P:+7 Rumo:285   │
 │RSSI:-48 SNR:12.5    │
 └─────────────────────┘
@@ -28,40 +29,61 @@ I (60292) RX: ===== RESUMO: recebidos 120 | perdidos 0 (0.0%) | corrompidos 0 | 
 
 ### Pacote enviado pelo transmissor (binário)
 
-Cada pacote LoRa é a struct binária `pacote_t` de **33 bytes** (`pacote.h`, idêntico ao do
-transmissor), enviada 2 vezes por segundo. O layout campo a campo (offsets, escalas e flags)
-está em [transmissor/README.md, seção "Formato do pacote"](../transmissor/README.md#formato-do-pacote-binário-33-bytes).
+Cada pacote LoRa é a struct binária `pacote_t` de **33 bytes**, versão 2 (`pacote.h`, idêntico
+ao do transmissor), enviada a cada 220 ms (~4,5 por segundo). Ela leva contador, data e hora,
+latitude, longitude, satélites, velocidade, roll, pitch, rumo, **altura sobre o solo** (fusão
+barômetro + GPS feita no transmissor) e **aceleração nos 3 eixos**. O layout campo a campo
+(offsets, escalas e flags) está em
+[transmissor/README.md, seção "Formato do pacote"](../transmissor/README.md#formato-do-pacote-binário-33-bytes).
 O receptor converte os inteiros escalados de volta para as unidades normais.
 
 ### Linhas que o receptor imprime na serial (para o dashboard)
 
-A linha `TLM:` mantém **exatamente o formato de antes**, com um terceiro bloco com a qualidade
-do sinal medida pelo receptor:
+As linhas `TLM:` e `EXT:` mantêm **o mesmo formato da versão 1**, para o dashboard continuar
+funcionando sem alteração. O que mudou foi o conteúdo de alguns campos:
+
+- `ALT_BAR` agora leva a **altura sobre o solo** (fusão barômetro + GPS);
+- `ALT` (altitude GPS em relação ao nível do mar) não é mais enviada e vai sempre `0.0`;
+- `TENSAO_V` e `CORRENTE_A` não são mais enviadas e vão sempre `0.00`.
 
 ```
 TLM:CONTADOR,DATA,LAT,LON,ALT,SATS - ROLL,PITCH,RUMO,ALT_BAR - RSSI,SNR
-TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,727.9,6 - 1.4,6.6,285.0,0.45 - -48,12.5
-    └──────────── bloco 1: GPS ──────────────────┘   └── bloco 2: GY-91 ─┘   └ bloco 3 ┘
+TLM:42,12/11/2026 20:55:58,-26.229174,-52.672226,0.0,9 - 1.4,6.6,285.0,25.30 - -48,12.5
+    └──────────── bloco 1: GPS ────────────────┘   └── bloco 2: GY-91 ──┘   └ bloco 3 ┘
 ```
 
-Os campos novos saem em uma **linha separada**, logo depois da `TLM:`, para não quebrar o
-parser atual:
+A linha `EXT:` sai logo depois da `TLM:`:
 
 ```
 EXT:CONTADOR,VEL_MS,TENSAO_V,CORRENTE_A,FLAGS
-EXT:42,12.35,0.00,0.00,63
+EXT:42,12.35,0.00,0.00,191
 ```
 
 | Campo | Exemplo | Unidade |
 |---|---|---|
 | `CONTADOR` | `42` | o mesmo da linha `TLM:` (use para casar as duas) |
 | `VEL_MS` | `12.35` | velocidade sobre o solo (GPS), m/s; `0.00` sem posição |
-| `TENSAO_V` | `0.00` | V, `0.00` até o sensor ser ligado |
-| `CORRENTE_A` | `0.00` | A, `0.00` até o sensor ser ligado |
-| `FLAGS` | `63` | byte de flags em decimal: bit 0 posição, 1 GPS vivo, 2 IMU, 3 rumo, 4 altitude barométrica, 5 velocidade, 6 tensão/corrente |
+| `TENSAO_V` | `0.00` | sempre `0.00` (não é mais enviada) |
+| `CORRENTE_A` | `0.00` | sempre `0.00` (não é mais enviada) |
+| `FLAGS` | `191` | byte de flags em decimal: soma de 1 posição, 2 GPS vivo, 4 IMU, 8 rumo, 16 altura sobre o solo, 32 velocidade, 128 aceleração (o 64 não é mais usado) |
 
-O dashboard deve ignorar linhas que não começam com `TLM:` (e, por ora, `EXT:`), como já faz
-com os logs. O `FLAGS` permite saber com certeza se um campo zerado é "sem dado" ou um zero real.
+A aceleração sai numa **linha nova**, `ACC:`, depois da `EXT:`. Um parser que só lê `TLM:` e
+`EXT:` simplesmente a ignora:
+
+```
+ACC:CONTADOR,AX_G,AY_G,AZ_G
+ACC:42,0.012,-0.034,1.002
+```
+
+| Campo | Exemplo | Unidade |
+|---|---|---|
+| `CONTADOR` | `42` | o mesmo da linha `TLM:` |
+| `AX_G` | `0.012` | aceleração no eixo X do GY-91 (para a frente), g, 3 casas |
+| `AY_G` | `-0.034` | eixo Y (para a esquerda), g |
+| `AZ_G` | `1.002` | eixo Z (para cima), g. Parado e nivelado: ~1 g (a gravidade) |
+
+O dashboard deve ignorar as linhas que não reconhece, como já faz com os logs. O `FLAGS`
+permite saber com certeza se um campo zerado é "sem dado" ou um zero real.
 
 ### Campos
 
@@ -71,12 +93,12 @@ com os logs. O `FLAGS` permite saber com certeza se um campo zerado é "sem dado
 | 1 GPS | 1 | `DATA` | `12/11/2026 20:55:58` | texto | `DD/MM/AAAA HH:MM:SS`, **horário de Brasília (UTC−3)**, vem do GPS | `00/00/0000 00:00:00` (GPS sem hora ou sem dados) |
 | 1 GPS | 2 | `LAT` | `-26.229174` | decimal | graus, 6 casas (sul negativo) | `0.000000` (sem posição) |
 | 1 GPS | 3 | `LON` | `-52.672226` | decimal | graus, 6 casas (oeste negativo) | `0.000000` (sem posição) |
-| 1 GPS | 4 | `ALT` | `727.9` | decimal | metros acima do nível do mar (GPS), 1 casa | `0.0` (sem posição) |
-| 1 GPS | 5 | `SATS` | `6` | inteiro | satélites usados no cálculo | `0` (GPS sem dados) |
+| 1 GPS | 4 | `ALT` | `0.0` | decimal | **sempre `0.0`**: a altitude GPS não é mais enviada (use `ALT_BAR`) | `0.0` |
+| 1 GPS | 5 | `SATS` | `9` | inteiro | satélites usados no cálculo | `0` (GPS sem dados) |
 | 2 GY-91 | 0 | `ROLL` | `1.4` | decimal | graus, 1 casa; positivo = lado direito desce | `0.0` |
 | 2 GY-91 | 1 | `PITCH` | `6.6` | decimal | graus, 1 casa; positivo = frente desce | `0.0` |
 | 2 GY-91 | 2 | `RUMO` | `285.0` | decimal | graus **magnéticos**, 0–359.9 (0 = norte magnético) | `0.0` |
-| 2 GY-91 | 3 | `ALT_BAR` | `0.45` | decimal | metros, 2 casas: altitude do barômetro **relativa ao ponto onde o transmissor ligou** | `0.00` |
+| 2 GY-91 | 3 | `ALT_BAR` | `25.30` | decimal | metros: **altura sobre o solo** (0 = onde o transmissor ligou), fusão barômetro + GPS. Resolução de 0,1 m | `0.00` |
 | 3 sinal | 0 | `RSSI` | `-48` | inteiro | dBm, potência recebida (só na saída `TLM:`) | — |
 | 3 sinal | 1 | `SNR` | `12.5` | decimal | dB, relação sinal/ruído (só na saída `TLM:`) | — |
 
@@ -91,23 +113,22 @@ dentro de `DATA` e os espaços do separador `" - "`.
 2. Divida cada bloco por `,`. O bloco 1 tem 6 campos, o bloco 2 tem 4 e o bloco 3 tem 2.
    Uma linha com outra quantidade deve ser descartada.
 3. **GPS sem sinal** (posição reprovada pelo filtro do transmissor: sem fix, fix 2D, menos de 5
-   satélites, HDOP alto ou posição com mais de 1 s): `LAT`, `LON` e `ALT` vêm **zerados**.
+   satélites, HDOP alto ou posição com mais de 1 s): `LAT`, `LON` e `VEL_MS` vêm **zerados**.
    `DATA` e `SATS` continuam reais enquanto o GPS manda dados, o que mostra que ele está vivo,
    mas sem posição boa. Para saber se há posição, teste `LAT != 0 || LON != 0`.
 4. **GPS desligado ou desconectado**: além disso, `DATA` vem `00/00/0000 00:00:00` e `SATS`
    vem `0`.
-5. **GY-91 sem dados**: o bloco 2 inteiro vem zerado (`0.0,0.0,0.0,0.00`). Sem magnetômetro
-   (módulo com MPU6500), só o `RUMO` fica sempre `0.0`. Um zero isolado em `ROLL`/`PITCH` pode
-   ser real (placa nivelada). Se o bloco inteiro for zero por vários pacotes seguidos, o sensor
-   está sem dados.
+5. **GY-91 sem dados**: `ROLL`, `PITCH`, `RUMO` e a linha `ACC:` vêm zerados. Sem
+   magnetômetro (módulo com MPU6500), só o `RUMO` fica sempre `0.0`. Um zero isolado em
+   `ROLL`/`PITCH` pode ser real (placa nivelada). Use o `FLAGS` para ter certeza.
 6. **Pacotes perdidos**: compare o `CONTADOR` com o anterior. Um salto de 41 para 44 significa
    2 perdidos. Se o contador **diminuir** muito, o transmissor reiniciou. Nesse caso
    recomece a contagem e não conte como perda, e lembre que o zero do `ALT_BAR` também mudou.
-7. **Altitude**: use `ALT_BAR` para a altura do voo, porque varia ~5 cm entre leituras. A
-   `ALT` do GPS serve só como referência absoluta: com poucos satélites varia dezenas de
-   metros com a placa parada. O `ALT_BAR` deriva lentamente com o clima (~0,5 m em alguns
-   minutos), então ligue o transmissor pouco antes do voo.
-8. **Hora**: `DATA` tem resolução de 1 s e chegam 2 pacotes por segundo, então dois pacotes
+7. **Altura**: `ALT_BAR` é a altura sobre o **ponto onde o transmissor foi ligado**. Ligue o
+   transmissor no chão, no ponto de decolagem. O barômetro dá a variação rápida e o GPS corrige
+   a deriva dele aos poucos: nos primeiros ~30 s de GPS bom o transmissor mede a altitude do
+   solo, e só então a correção começa.
+8. **Hora**: `DATA` tem resolução de 1 s e chegam ~4,5 pacotes por segundo, então dois pacotes
    seguidos podem ter a mesma `DATA`. Para ordenar, use o `CONTADOR`, ou a hora em que o
    dashboard recebeu a linha.
 
@@ -137,11 +158,12 @@ def ler_tlm(linha: str):
         "contador": int(gps[0]),
         "data": gps[1],                               # "DD/MM/AAAA HH:MM:SS" (UTC-3)
         "com_hora": gps[1] != "00/00/0000 00:00:00",
-        "lat": lat, "lon": lon, "alt": float(gps[4]),
+        "lat": lat, "lon": lon,
         "com_posicao": lat != 0.0 or lon != 0.0,
         "sats": int(gps[5]),
         "roll": float(imu[0]), "pitch": float(imu[1]),
-        "rumo": float(imu[2]), "alt_bar": float(imu[3]),
+        "rumo": float(imu[2]),
+        "alt_solo": float(imu[3]),                    # altura sobre o solo (campo ALT_BAR)
         "rssi": int(sinal[0]), "snr": float(sinal[1]),
     }
 
@@ -188,7 +210,7 @@ Não há ligações externas: tudo usa os componentes da própria placa.
 
 ```
  Transmissor (transmissor/)                                    Esta placa (receptor)
- GPS + GY-91 -> lora_tx_task ~~~ 915 MHz, a cada 500 ms ~~~> SX1262 -> lora_rx_task -> serial "TLM:" -> dashboard
+ GPS + GY-91 -> lora_tx_task ~~~ 915 MHz, a cada 220 ms ~~~> SX1262 -> lora_rx_task -> serial "TLM:" -> dashboard
                                                                                   \-> display OLED
 ```
 
@@ -206,6 +228,7 @@ Não há ligações externas: tudo usa os componentes da própria placa.
    - Descarta, com aviso no log:
      - pacotes **corrompidos** (erro de CRC ou de cabeçalho), que são contados;
      - pacotes que **não têm 33 bytes** (de outros aparelhos LoRa na mesma frequência);
+       o pacote da versão 1 também tinha 33 bytes, então ele é descartado pela versão;
      - pacotes com `versao` diferente de `PACOTE_VERSAO` (transmissor e receptor com
        firmwares diferentes).
 
@@ -216,14 +239,14 @@ Não há ligações externas: tudo usa os componentes da própria placa.
      reiniciado: o receptor só mostra um aviso e recomeça a contagem dali.
 
 4. **Saída**
-   - **Serial**: imprime `TLM:<linha recebida> - RSSI,SNR` (veja
+   - **Serial**: imprime as linhas `TLM:`, `EXT:` e `ACC:` de cada pacote (veja
      [Formato da telemetria](#formato-da-telemetria)).
-   - **Display** (`telemetria_print`): sem posição, mostra `TX sem posicao` e a altitude
-     barométrica. Sem hora, mostra `Sem hora`.
+   - **Display** (`telemetria_print`): sem posição, mostra `TX sem posicao`. Sem hora, mostra
+     `Sem hora`.
    - Com `LOG_LEGIVEL 1`, também imprime cada pacote em formato de log legível.
 
 5. **Resumo (`resumo_print`)**
-   - A cada `RESUMO_A_CADA` pacotes válidos (1 min), imprime recebidos, perdidos (e a
+   - A cada `RESUMO_A_CADA` pacotes válidos (~26 s), imprime recebidos, perdidos (e a
      porcentagem), corrompidos, RSSI mínimo/médio/máximo e SNR médio **desse bloco de pacotes**.
 
 ### Display (21 colunas x 8 linhas)
@@ -232,8 +255,9 @@ Não há ligações externas: tudo usa os componentes da própria placa.
 |---|---|
 | 0 | `RX #N  Perd: X` (contador do pacote e total de perdidos) |
 | 1 | divisória |
-| 2–4 | Latitude, longitude e altitudes GPS + barométrica (`Alt:728 Bar:+0.5`). Sem posição: `TX sem posicao` e `Alt bar: +0.45 m` |
-| 5 | Data/hora curta e satélites (`12/11 20:55:58 Sat:6`), ou `Sem hora` |
+| 2–3 | Latitude e longitude. Sem posição: `TX sem posicao` |
+| 4 | Altura sobre o solo e velocidade em m/s (`Alt:+25.3 V:12.3`) |
+| 5 | Data/hora curta e satélites (`12/11 20:55:58 Sat:9`), ou `Sem hora` |
 | 6 | Roll, pitch e rumo em graus inteiros (`R:+1 P:+7 Rumo:285`) |
 | 7 | RSSI e SNR do último pacote |
 
@@ -266,14 +290,14 @@ o receptor não recebe nada (nem pacotes corrompidos).
 | Sync word | padrão do SX1262 (0x1424, não alterado) |
 
 Configuração do SX1262 na Heltec V3: TCXO de 1,8 V pelo DIO3, chave de antena pelo DIO2 e
-regulador DC-DC. Cada pacote (33 bytes) ocupa o ar por ~72 ms; o transmissor envia 2
-por segundo.
+regulador DC-DC. Cada pacote (33 bytes) ocupa o ar por ~72 ms; o transmissor envia um a cada
+220 ms (~4,5 por segundo).
 
 ## Estrutura do projeto
 
 | Arquivo | Conteúdo |
 |---|---|
-| [main/pacote.h](main/pacote.h) | Struct `pacote_t` (33 bytes) e flags; idêntico ao do transmissor |
+| [main/pacote.h](main/pacote.h) | Struct `pacote_t` (33 bytes, versão 2) e flags; idêntico ao do transmissor |
 | [main/main.c](main/main.c) | Decodificação do pacote, estatísticas, saída serial/display, tarefa de recepção e `app_main` |
 | [main/lora.c](main/lora.c) / [main/lora.h](main/lora.h) | Driver do SX1262 por SPI (recepção contínua e transmissão) e parâmetros do rádio |
 | [main/oled.c](main/oled.c) / [main/oled.h](main/oled.h) | Driver do SSD1306 por I2C com fonte 5x7 (21 colunas x 8 linhas) |
@@ -287,7 +311,7 @@ No topo de [main/main.c](main/main.c):
 
 | Define | Padrão | Função |
 |---|---|---|
-| `RESUMO_A_CADA` | 120 | Pacotes válidos entre cada resumo (120 × 500 ms = 1 min) |
+| `RESUMO_A_CADA` | 120 | Pacotes válidos entre cada resumo (120 × 220 ms ≈ 26 s) |
 | `RX_TIMEOUT_MS` | 1000 | Tempo de cada espera do `lora_receive` |
 | `LOG_LEGIVEL` | 0 | `1` imprime também cada pacote em formato legível (além da linha `TLM:`) |
 | `SAIDA_PREFIXO` | `"TLM:"` | Prefixo das linhas de telemetria na serial |
@@ -320,10 +344,10 @@ dashboard lê não pode estar aberta ao mesmo tempo no PuTTY ou no `idf.py monit
 | `Pacote corrompido (CRC/cabecalho)` frequente | Sinal fraco (RSSI perto de −120 dBm) ou placas encostadas uma na outra (saturação). Ajuste a distância ou a posição das antenas. |
 | `Pacote descartado: N bytes (esperado 33)` esporádico | Pacote de outro aparelho LoRa na mesma frequência. É normal e não atrapalha. |
 | `Pacote descartado: N bytes (esperado 33)` em **todos** os pacotes | O transmissor está com um formato antigo (linha de texto de ~85 bytes ou binário de outro tamanho). Grave a versão atual nas **duas** placas. |
-| `Pacote descartado: versao X (esperada 1)` | Transmissor e receptor têm `pacote.h` diferentes. Copie o mesmo arquivo para os dois projetos e grave as duas placas. |
+| `Pacote descartado: versao X (esperada 2)` | Transmissor e receptor têm `pacote.h` diferentes (por exemplo, só uma das placas foi atualizada). Copie o mesmo arquivo para os dois projetos e grave as duas placas. |
 | Nenhum pacote depois da atualização | Transmissor e receptor precisam estar ambos em **SF7**. Uma placa antiga em SF9 não conversa com uma nova em SF7. |
-| Bloco do GY-91 sempre `0.0,0.0,0.0,0.00` | O GY-91 do transmissor falhou ou não está ligado. Veja o log do transmissor (`Falha ao iniciar o GY-91`). |
-| `ALT_BAR` "andando" com o transmissor parado | Normal: a pressão atmosférica e a temperatura mudam (~0,5 m em alguns minutos). O zero é o momento em que o transmissor ligou; reinicie-o pouco antes do voo. |
+| `ROLL`, `PITCH`, `RUMO` e `ACC:` sempre zerados | O GY-91 do transmissor falhou ou não está ligado. Veja o log do transmissor (`Falha ao iniciar o GY-91`). |
+| `ALT_BAR` "andando" com o transmissor parado | Nos primeiros minutos o barômetro aquece e deriva, e o GPS só corrige isso devagar. Dentro de casa a altitude do GPS é ruim e pode puxar a altura alguns metros: teste a céu aberto. O zero é o lugar em que o transmissor ligou. |
 | `Perdidos` aumentando | Pacotes que não chegaram (distância, obstáculos, interferência). Veja RSSI e SNR no resumo. |
 | `Contador voltou ... transmissor reiniciado?` | O transmissor foi reiniciado e o contador recomeçou em 0. É só um aviso. |
 | `TX sem posicao` / `LAT` e `LON` zerados | O rádio funciona, mas o GPS do transmissor ainda não tem posição aprovada. Leve-o para o céu aberto. |
