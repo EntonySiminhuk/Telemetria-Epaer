@@ -6,17 +6,21 @@
 // Cada pacote recebe um numero n (0, 1, 2, ...) que nunca se repete.
 //   [cauda, cabeca)  pacotes ainda nao confirmados pela AWS
 //
-// Com o cartao microSD (modulo SPI azul de 6 pinos):
-//   - todo pacote e gravado no cartao em /sd/fila/NNNNNNNN.BIN, 2000 pacotes por
-//     arquivo (~7 min), registros de 96 bytes com CRC. Gravacao a cada pacote e
-//     fsync a cada 1 s: uma queda de energia perde no maximo ~1 s.
-//   - a posicao da cauda fica em /sd/fila/CURSOR.BIN (salva a cada 5 s). Depois de
-//     reiniciar, o envio continua dali (no maximo ~5 s reenviados: a chave voo + ts
-//     no DynamoDB evita duplicar).
-//   - um arquivo e apagado quando todos os pacotes dele foram confirmados.
-//   - os ultimos 256 pacotes tambem ficam na RAM: ao vivo, o envio nao le o cartao.
+// Os ultimos 384 pacotes (~84 s) ficam na RAM. Com Wi-Fi e AWS, o pacote sai da RAM
+// direto para a nuvem e nada e gravado no cartao (poupa o microSD).
 //
-// Sem cartao (ou se ele falhar), a fila fica so na RAM: 256 pacotes (~56 s); se
+// Com o cartao microSD (modulo SPI azul de 6 pinos):
+//   - pacote que a AWS nao confirmou em 1 minuto (sem rede) vai para o cartao, num
+//     bloco de uma vez so, com um unico fsync: ~1 gravacao por minuto sem rede.
+//     Arquivos /sd/fila/NNNNNNNN.BIN, 2000 pacotes por arquivo, registros de 96
+//     bytes com CRC. Uma queda de energia sem rede perde ate ~1 min (o que estava
+//     so na RAM); o que ja foi para o cartao fica.
+//   - a posicao da cauda fica em /sd/fila/CURSOR.BIN (salva a cada 10 s, so enquanto
+//     ha pacotes no cartao). Depois de reiniciar, o envio continua dali (a chave
+//     voo + ts no DynamoDB evita duplicar o que for reenviado).
+//   - um arquivo e apagado quando todos os pacotes dele foram confirmados.
+//
+// Sem cartao (ou se ele falhar), a fila fica so na RAM: 384 pacotes (~84 s); se
 // encher, os mais antigos sao descartados.
 
 #include <stdbool.h>
@@ -38,8 +42,8 @@ typedef struct __attribute__((packed)) {
     uint32_t uptime_ms;        // ms desde o boot em que chegou (para calcular o ts depois)
     uint16_t boot;             // id aleatorio do boot: uptime de outro boot nao serve
     char     voo[FILA_VOO_MAX];
-    uint8_t  reservado[4];
-    uint32_t crc;              // CRC32 de todos os bytes anteriores
+    uint32_t n;                // numero do registro na fila (confere a posicao no arquivo)
+    uint32_t crc;            // CRC32 de todos os bytes anteriores
 } registro_t;
 
 _Static_assert(sizeof(registro_t) == 96, "registro_t deve ter 96 bytes");
