@@ -1,0 +1,6 @@
+# Tabela de particoes do receptor (Heltec WiFi LoRa 32 V3, 8 MB de flash).
+# O app com Wi-Fi, TLS, MQTT e a pagina de configuracao passa de 1 MB: 3 MB de folga.
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x300000,

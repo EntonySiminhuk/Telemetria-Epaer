@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receptor EPAER - Wi-Fi</title>
+<style>
+:root{--amarelo:#FFCC00;--preto:#1D1D1B;--cinza:#5f5f5c;--fundo:#f4f4f2;--borda:#d9d9d4;--erro:#b3261e;--ok:#1e6b34}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--fundo);color:var(--preto);font-size:16px;line-height:1.4}
+header{background:var(--preto);color:#fff;padding:16px;border-bottom:6px solid var(--amarelo)}
+header .marca{font-weight:800;font-size:28px;letter-spacing:2px;color:var(--amarelo)}
+header .sub{font-size:14px;color:#e8e8e3;margin-top:2px}
+main{max-width:520px;margin:0 auto;padding:16px}
+section{background:#fff;border:1px solid var(--borda);border-radius:10px;padding:16px;margin-bottom:16px}
+h2{font-size:18px;margin:0 0 12px;padding-left:10px;border-left:5px solid var(--amarelo)}
+label{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}
+input,select{width:100%;font-size:16px;padding:10px;border:1px solid var(--borda);border-radius:6px;background:#fff;color:var(--preto)}
+input:focus,select:focus{outline:3px solid var(--amarelo);border-color:var(--preto)}
+.dica{font-size:13px;color:var(--cinza);margin-top:4px}
+.tipos{display:flex;gap:8px;margin-top:4px}
+.tipos label{flex:1;margin:0;border:2px solid var(--borda);border-radius:6px;padding:10px;text-align:center;cursor:pointer;font-weight:600}
+.tipos input{display:none}
+.tipos input:checked+span{color:var(--preto)}
+.tipos label.ativo{border-color:var(--preto);background:var(--amarelo)}
+button{font-size:16px;font-weight:700;border-radius:6px;padding:12px 14px;border:2px solid var(--preto);cursor:pointer}
+.primario{background:var(--amarelo);color:var(--preto);width:100%;margin-top:16px}
+.secundario{background:#fff;color:var(--preto)}
+.escuro{background:var(--preto);color:var(--amarelo);width:100%}
+.rede{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--borda)}
+.rede:last-child{border-bottom:0}
+.rede .nome{font-weight:700;word-break:break-all}
+.rede .info{font-size:13px;color:var(--cinza)}
+.rede button{padding:8px 10px;font-size:14px}
+.vazio{color:var(--cinza);font-size:14px}
+.msg{margin-top:12px;font-size:14px;font-weight:600;min-height:1em}
+.msg.erro{color:var(--erro)}
+.msg.ok{color:var(--ok)}
+.status{font-size:14px;background:var(--fundo);border-radius:6px;padding:10px;margin-top:8px}
+.linha{display:flex;gap:8px;align-items:flex-end}
+.linha>div{flex:1}
+.linha button{white-space:nowrap}
+#enterprise{display:none}
+footer{text-align:center;font-size:12px;color:var(--cinza);padding:8px 16px 24px}
+</style>
+</head>
+<body>
+<header>
+  <div class="marca">UTFPR</div>
+  <div class="sub">Telemetria EPAER &middot; Receptor da estação de solo</div>
+</header>
+<main>
+  <section>
+    <h2>Redes salvas</h2>
+    <div id="salvas"><p class="vazio">Carregando...</p></div>
+    <div class="status" id="ultima"></div>
+  </section>
+
+  <section>
+    <h2 id="titulo-form">Adicionar rede</h2>
+    <form id="form" autocomplete="off">
+      <label for="lista">Redes ao alcance</label>
+      <div class="linha">
+        <div><select id="lista"><option value="">Procurando...</option></select></div>
+        <button type="button" class="secundario" id="procurar">Procurar</button>
+      </div>
+
+      <label for="ssid">Nome da rede (SSID)</label>
+      <input id="ssid" name="ssid" maxlength="32" required placeholder="ex.: eduroam">
+
+      <label>Tipo</label>
+      <div class="tipos" id="tipos">
+        <label class="ativo"><input type="radio" name="tipo" value="0" checked><span>Doméstica</span></label>
+        <label><input type="radio" name="tipo" value="1"><span>Enterprise</span></label>
+      </div>
+      <p class="dica" id="dica-tipo">Rede de casa ou roteador do celular: só a senha.</p>
+
+      <div id="enterprise">
+        <label for="usuario">Usuário</label>
+        <input id="usuario" name="usuario" maxlength="64" autocapitalize="none" placeholder="ex.: RA@alunos.utfpr.edu.br">
+        <p class="dica">O mesmo usuário que você digita no celular para entrar nessa rede.</p>
+
+        <label for="eap">Método</label>
+        <select id="eap" name="eap">
+          <option value="0">Automático (PEAP) - o mais comum</option>
+          <option value="1">TTLS / MSCHAPv2</option>
+          <option value="2">TTLS / PAP</option>
+        </select>
+
+        <label for="identidade">Identidade anônima (opcional)</label>
+        <input id="identidade" name="identidade" maxlength="64" autocapitalize="none" placeholder="em branco = usa o usuário">
+      </div>
+
+      <label for="senha">Senha</label>
+      <input id="senha" name="senha" type="password" maxlength="63" placeholder="">
+      <p class="dica" id="dica-senha">Em branco numa rede já salva: mantém a senha atual.</p>
+
+      <button type="submit" class="primario" id="salvar">Salvar rede</button>
+      <div class="msg" id="msg" role="status"></div>
+    </form>
+  </section>
+
+  <section>
+    <h2>Concluir</h2>
+    <p class="dica" style="margin-top:0">Fecha esta página e o receptor conecta na rede salva mais forte. A rede
+      <b id="ap"></b> deixa de existir.</p>
+    <button class="escuro" id="sair">Concluir e conectar</button>
+    <div class="msg" id="msg-sair" role="status"></div>
+  </section>
+</main>
+<footer>Para abrir esta página de novo: segure o botão PRG do receptor por 3 segundos.</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let salvas = [];
+let vistas = [];
+
+function texto(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+function aviso(el, t, ok) { el.textContent = t; el.className = "msg " + (ok ? "ok" : "erro"); }
+
+async function api(url, dados) {
+  const op = dados ? { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                       body: new URLSearchParams(dados).toString() } : {};
+  const r = await fetch(url, op);
+  return r.json();
+}
+
+function tipoAtual() { return document.querySelector("input[name=tipo]:checked").value; }
+
+function mostrarTipo() {
+  const ent = tipoAtual() === "1";
+  $("enterprise").style.display = ent ? "block" : "none";
+  $("dica-tipo").textContent = ent
+    ? "eduroam ou rede de estudante: usuário e senha, como no celular."
+    : "Rede de casa ou roteador do celular: só a senha.";
+  document.querySelectorAll("#tipos label").forEach((l) => l.classList.toggle("ativo", l.querySelector("input").checked));
+}
+
+function escolherTipo(v) {
+  document.querySelector("input[name=tipo][value='" + v + "']").checked = true;
+  mostrarTipo();
+}
+
+function preencher(rede) {
+  $("titulo-form").textContent = "Editar rede";
+  $("ssid").value = rede.ssid;
+  escolherTipo(String(rede.tipo));
+  $("usuario").value = rede.usuario || "";
+  $("identidade").value = rede.identidade || "";
+  $("eap").value = String(rede.eap || 0);
+  $("senha").value = "";
+  $("senha").placeholder = rede.tem_senha ? "(mantém a senha salva)" : "";
+  $("ssid").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function desenharSalvas() {
+  const el = $("salvas");
+  if (!salvas.length) { el.innerHTML = '<p class="vazio">Nenhuma rede salva ainda.</p>'; return; }
+  el.innerHTML = salvas.map((r, i) =>
+    '<div class="rede"><div><div class="nome">' + texto(r.ssid) + '</div><div class="info">' +
+    (r.tipo === 1 ? "Enterprise &middot; " + texto(r.usuario) : "Doméstica") + '</div></div>' +
+    '<div><button class="secundario" data-editar="' + i + '">Editar</button> ' +
+    '<button class="secundario" data-remover="' + i + '">Remover</button></div></div>').join("");
+}
+
+async function carregar() {
+  try {
+    const e = await api("/api/estado");
+    salvas = e.redes;
+    $("ap").textContent = e.ap;
+    $("ultima").textContent = e.ultima ? "Última tentativa: " + e.ultima : "Nenhuma tentativa de conexão ainda.";
+    desenharSalvas();
+  } catch (err) { $("salvas").innerHTML = '<p class="vazio">Sem resposta do receptor.</p>'; }
+}
+
+async function procurar() {
+  $("procurar").disabled = true;
+  $("lista").innerHTML = '<option value="">Procurando...</option>';
+  try {
+    vistas = await api("/api/scan");
+    vistas.sort((a, b) => b.rssi - a.rssi);
+    $("lista").innerHTML = '<option value="">Escolha uma rede (' + vistas.length + ' encontradas)</option>' +
+      vistas.map((v, i) => '<option value="' + i + '">' + texto(v.ssid) +
+        (v.enterprise ? " (Enterprise)" : v.aberta ? " (aberta)" : "") + " · " + v.rssi + " dBm</option>").join("");
+  } catch (err) { $("lista").innerHTML = '<option value="">Falha ao procurar</option>'; }
+  $("procurar").disabled = false;
+}
+
+$("lista").addEventListener("change", () => {
+  const v = vistas[$("lista").value];
+  if (!v) return;
+  $("titulo-form").textContent = "Adicionar rede";
+  $("ssid").value = v.ssid;
+  escolherTipo(v.enterprise ? "1" : "0");
+  $("senha").placeholder = "";
+});
+
+document.querySelectorAll("input[name=tipo]").forEach((r) => r.addEventListener("change", mostrarTipo));
+
+$("salvas").addEventListener("click", async (ev) => {
+  const ed = ev.target.dataset.editar, rm = ev.target.dataset.remover;
+  if (ed !== undefined) { preencher(salvas[ed]); return; }
+  if (rm !== undefined) {
+    const r = salvas[rm];
+    if (!confirm("Remover a rede " + r.ssid + "?")) return;
+    const res = await api("/api/remover", { ssid: r.ssid });
+    aviso($("msg"), res.mensagem, res.ok);
+    carregar();
+  }
+});
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("salvar").disabled = true;
+  try {
+    const res = await api("/api/salvar", {
+      ssid: $("ssid").value.trim(), tipo: tipoAtual(), eap: $("eap").value,
+      usuario: $("usuario").value.trim(), identidade: $("identidade").value.trim(), senha: $("senha").value,
+    });
+    aviso($("msg"), res.mensagem, res.ok);
+    if (res.ok) { $("form").reset(); mostrarTipo(); $("titulo-form").textContent = "Adicionar rede"; carregar(); }
+  } catch (err) { aviso($("msg"), "Sem resposta do receptor.", false); }
+  $("salvar").disabled = false;
+});
+
+$("sair").addEventListener("click", async () => {
+  if (!salvas.length && !confirm("Nenhuma rede salva. Fechar mesmo assim?")) return;
+  try { await api("/api/sair", {}); } catch (err) { /* a rede some logo depois */ }
+  aviso($("msg-sair"), "Pronto. O receptor está conectando; acompanhe pelo display.", true);
+  $("sair").disabled = true;
+});
+
+$("procurar").addEventListener("click", procurar);
+mostrarTipo();
+carregar().then(procurar);
+</script>
+</body>
+</html>
