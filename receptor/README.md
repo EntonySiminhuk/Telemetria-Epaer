@@ -366,10 +366,12 @@ do IoT Core grava no DynamoDB e o dashboard mostra, sem nenhum PC no meio.
   reinicia (`_r1`, `_r2`... no mesmo minuto).
   O receptor reiniciado no meio do voo (queda de energia, cabo) continua o mesmo voo se o
   contador seguiu em frente e faz menos de 15 min (estado salvo na NVS a cada 10 s).
-- **Sem rede**: os pacotes ficam guardados no **cartão microSD** e são enviados em ordem
-  quando a conexão volta; cada arquivo é apagado do cartão depois que a AWS confirmou todos os
-  pacotes dele (veja [Cartão microSD](#cartão-microsd)). Sem cartão, ficam numa fila em RAM de
-  256 pacotes (~56 s); numa queda maior, os mais antigos são descartados (o log mostra quantos).
+- **Com rede**: o pacote sai da RAM direto para a AWS; nada é gravado no cartão.
+- **Sem rede**: os pacotes acumulam na RAM (até 384, ~84 s). O que a AWS não confirmou em
+  **1 minuto** vai para o **cartão microSD** num bloco só, e tudo é enviado em ordem quando a
+  conexão volta; cada arquivo é apagado do cartão depois que a AWS confirmou todos os pacotes
+  dele (veja [Cartão microSD](#cartão-microsd)). Sem cartão, a fila fica só na RAM; numa queda
+  maior que ~84 s, os mais antigos são descartados (o log mostra quantos).
 
 A cada 30 s o log mostra o resumo do envio:
 
@@ -411,8 +413,8 @@ receptor, e não com a hora do reenvio. Se a regra for recriada, use esse SQL (o
 ## Cartão microSD
 
 Guarda os pacotes enquanto não há rede (ou enquanto a AWS não confirma) e envia tudo quando a
-conexão volta, inclusive depois de desligar e religar o receptor. É opcional: sem o cartão, o
-receptor funciona igual, só com uma fila de ~1 min na RAM.
+conexão volta, inclusive depois de desligar e religar o receptor. Com rede, o cartão não é
+usado. É opcional: sem o cartão, o receptor funciona igual, só com uma fila de ~84 s na RAM.
 
 ### Ligação (módulo azul de 6 pinos, "MicroSD Card Adapter")
 
@@ -434,16 +436,25 @@ Coloque o cartão **antes de ligar** o receptor: ele só procura o cartão na in
 
 ### Como os pacotes são guardados
 
-- Todo pacote recebido é gravado no cartão, com ou sem rede, em `fila/00000000.BIN`,
-  `fila/00000001.BIN`... (2000 pacotes por arquivo, ~7 min, 192 kB). Cada pacote é um registro
-  de 96 bytes com CRC: o pacote binário, RSSI, SNR, hora (`ts`) e voo.
-- A gravação vai para o cartão de verdade (fsync) a cada **1 s**: uma queda de energia perde no
-  máximo ~1 s de pacotes, e um registro pela metade é detectado e regravado no próximo boot.
+Para poupar o cartão, ele só é gravado quando falta rede, e em blocos:
+
+- Os últimos **384 pacotes** (~84 s) ficam na RAM. Com Wi-Fi e AWS, cada pacote é enviado
+  da RAM e confirmado em menos de 1 s: **nada é gravado no cartão**.
+- Sem rede, os pacotes acumulam na RAM. Quando o mais antigo ainda não confirmado completa
+  **1 minuto**, todos os que estão esperando vão para o cartão **de uma vez** (~270 pacotes,
+  ~26 kB) com um único fsync. Sem rede, isso dá ~1 gravação por minuto. Se a RAM chegar a 3/4
+  antes disso (pacotes chegando mais rápido), o bloco é gravado antes.
+- Arquivos `fila/00000000.BIN`, `fila/00000001.BIN`... (2000 pacotes por arquivo, ~7 min,
+  192 kB). Cada pacote é um registro de 96 bytes com CRC e o próprio número: o pacote binário,
+  RSSI, SNR, hora (`ts`) e voo. Um registro pela metade (queda de energia no meio da gravação) é
+  detectado no próximo boot.
+- **Queda de energia sem rede**: o que já foi para o cartão fica; perde-se o que ainda estava só
+  na RAM (até ~1 min). Com rede não se perde nada que a AWS já confirmou.
 - O envio segue a ordem de chegada. A posição do primeiro pacote ainda não confirmado pela AWS
-  fica em `fila/CURSOR.BIN` (salva a cada 5 s). Depois de reiniciar, o envio continua dali: no
-  máximo ~5 s de pacotes são reenviados, e isso não duplica nada no DynamoDB (voo + ts).
-- Quando todos os pacotes de um arquivo foram confirmados, o arquivo é apagado.
-- Os últimos 256 pacotes também ficam na RAM: ao vivo, o envio não precisa ler o cartão.
+  fica em `fila/CURSOR.BIN`, salva a cada 10 s **só enquanto há pacotes no cartão**. Depois de
+  reiniciar, o envio continua dali; o que for reenviado não duplica nada no DynamoDB (voo + ts).
+- Quando todos os pacotes de um arquivo foram confirmados, o arquivo é apagado. Com a rede de
+  volta e tudo enviado, o cartão fica parado de novo.
 - O cartão enche devagar: 4,5 pacotes/s x 96 bytes = ~1,5 MB por hora sem rede.
 
 Pacotes que chegaram antes do relógio acertar (sem SNTP e sem hora do GPS) e que só são enviados
@@ -504,7 +515,7 @@ regulador DC-DC. Cada pacote (33 bytes) ocupa o ar por ~72 ms; o transmissor env
 | [main/relogio.c](main/relogio.c) / [main/relogio.h](main/relogio.h) | Relógio pelo SNTP ou pela hora do GPS (campo `ts`) |
 | [main/voo.c](main/voo.c) / [main/voo.h](main/voo.h) | Id do voo (campo `voo`), salvo na NVS |
 | [main/led.c](main/led.c) / [main/led.h](main/led.h) | LED de rede (aceso = com rede, piscando = sem rede) |
-| [main/fila.c](main/fila.c) / [main/fila.h](main/fila.h) | Fila de envio: últimos pacotes na RAM e todos no cartão microSD, com recuperação depois de queda de energia |
+| [main/fila.c](main/fila.c) / [main/fila.h](main/fila.h) | Fila de envio: últimos pacotes na RAM; sem rede, grava em bloco no cartão microSD o que passou de 1 min, com recuperação depois de queda de energia |
 | [main/idf_component.yml](main/idf_component.yml) | Componente baixado do registro da Espressif (`espressif/mqtt`) |
 | [main/lora.c](main/lora.c) / [main/lora.h](main/lora.h) | Driver do SX1262 por SPI (recepção contínua e transmissão) e parâmetros do rádio |
 | [main/oled.c](main/oled.c) / [main/oled.h](main/oled.h) | Driver do SSD1306 por I2C com fonte 5x7 (21 colunas x 8 linhas) |
@@ -575,7 +586,7 @@ dashboard lê não pode estar aberta ao mesmo tempo no PuTTY ou no `idf.py monit
 | A página não abre sozinha no celular | Desligue os dados móveis ou acesse `http://192.168.4.1` no navegador. |
 | `AWS: falhou (log)` com `esp-tls ... socket` no log | Sem internet de verdade (rede com login no navegador), certificado inativo no console da AWS ou client id fora da policy. Confira também se a ponte da serial não está rodando ao mesmo tempo. |
 | `AWS: conectando...` que nunca conecta | A rede pode bloquear a porta 443 para fora (raro). Teste com o roteador do celular. |
-| `descartados` aumentando no log `NUVEM` | Sem cartão: ficou mais de ~1 min sem conexão com a AWS e os pacotes mais antigos se perderam (continuam só na serial). Use o cartão microSD. |
+| `descartados` aumentando no log `NUVEM` | Sem cartão: ficou mais de ~84 s sem conexão com a AWS e os pacotes mais antigos se perderam (continuam só na serial). Use o cartão microSD. |
 | `Sem cartao microSD (...)` no log com o cartão colocado | Confira a ligação (VCC no **5V**, MISO 7, MOSI 6, SCK 5, CS 4), se o cartão está em **FAT32** e se foi colocado antes de ligar. `ESP_ERR_TIMEOUT`/`0x107` costuma ser fio solto; `ESP_FAIL` costuma ser cartão sem FAT32. |
 | `Erro no cartao (...)` com o receptor ligado | Mau contato ou cartão retirado. A fila passa para a RAM; reinicie o receptor com o cartão bem encaixado. |
 | `Compilando SEM o envio para a AWS` ao compilar | Faltam os arquivos em `certificados/` (veja [Certificado na compilação](#certificado-na-compilação)). |
