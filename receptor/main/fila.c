@@ -10,6 +10,7 @@
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
 #include "esp_log.h"
+#include "esp_partition.h"
 #include "esp_random.h"
 #include "esp_rom_crc.h"
 #include "esp_vfs_fat.h"
@@ -38,8 +39,17 @@ static const char *TAG = "FILA";
 #define SEG_MAX         2000    // pacotes por arquivo (~7 min, 192 kB)
 #define GRAVAR_APOS_MS  60000   // pacote nao confirmado ha 1 min vai para o cartao
 #define GRAVAR_CHEIA    (RAM_MAX * 3 / 4)   // ou antes, se a RAM estiver quase cheia
-#define CURSOR_MS       10000   // salva a cauda a cada 10 s (so com pacotes no cartao)
+#define CURSOR_MS       10000   // salva a cauda a cada 10 s (so com pacotes guardados)
 #define BUF_ESCRITA     4096    // buffer do arquivo: o bloco vai em pedacos de 4 kB
+
+// Flash (particao "fila"): pacote nao confirmado ha 2 s e gravado na hora
+#define FL_SUBTIPO      0x41
+#define FL_NOME         "fila"
+#define FL_SETOR        4096
+#define FL_POR_SETOR    (FL_SETOR / TAM)                  // 42 pacotes por setor
+#define FL_SETORES_CUR  2                                 // 2 ultimos setores: cursor
+#define FL_CUR_POR_SETOR 336                              // cursores por setor (cabem em `lote`)
+#define FLASH_APOS_MS   2000
 
 #define FILA_MARCA    0xEA51
 #define FILA_FORMATO  2         // 2: registro guarda o proprio n
@@ -55,15 +65,18 @@ typedef struct {
 
 typedef enum { SD_SEM_CARTAO, SD_OK, SD_FALHOU } estado_sd_t;
 
-// Protegidos por `trava` (operacoes rapidas, sem cartao):
+// Protegidos por `trava` (operacoes rapidas, sem cartao nem flash):
 static registro_t ram[RAM_MAX];   // registro n em ram[n % RAM_MAX], para n >= cabeca - RAM_MAX
 static uint32_t cauda, cabeca;
-// Modo SD: todo n < gravado esta no cartao, ou foi confirmado antes de precisar ir
-// para la, ou se perdeu (RAM cheia). Sempre max(cauda, gravado) >= cabeca - RAM_MAX:
-// o que nao esta na RAM e anterior a gravado.
+// Cartao: todo n < gravado esta no cartao, ou foi confirmado antes de precisar ir para
+// la, ou se perdeu.
 static uint32_t gravado;
-static uint32_t inicio_ram;       // primeiro n deste boot: os anteriores so estao no cartao
+// Flash: todo n < no_flash esta na flash, ou foi confirmado antes de precisar ir para
+// la, ou se perdeu. O que nao esta na RAM e anterior a fronteira() (veja abaixo).
+static uint32_t no_flash;
+static uint32_t inicio_ram;       // primeiro n deste boot: os anteriores nao estao na RAM
 static volatile estado_sd_t estado = SD_SEM_CARTAO;
+static volatile bool flash_ok;
 static unsigned descartados;
 static SemaphoreHandle_t trava;
 
@@ -79,6 +92,19 @@ static uint32_t seg_min;          // menor arquivo que pode existir
 static bool arquivos_existem;     // ha pacotes da fila no cartao
 static uint32_t cursor_salvo;
 
+// Flash: so a fila_task grava (e fila_iniciar, antes dela existir). Leituras de
+// qualquer tarefa: o registro tem o proprio n e CRC.
+static const esp_partition_t *part;
+static uint32_t fl_setores;           // setores de pacotes
+static uint32_t fl_cap;               // pacotes que cabem: fl_setores * FL_POR_SETOR
+static uint32_t fl_aberto = UINT32_MAX;   // setor (n / FL_POR_SETOR) ja apagado para gravar
+static uint32_t fl_cursor_salvo;
+static bool fl_tem_cursor;
+static uint32_t fl_cur_pos;           // proxima posicao no log do cursor
+// Um setor de pacotes (gravacao e leitura no boot). Alinhado: tambem e lido como cursor_t.
+static registro_t lote[FL_POR_SETOR] __attribute__((aligned(4)));
+_Static_assert(FL_CUR_POR_SETOR * sizeof(cursor_t) <= sizeof(lote), "cursores nao cabem em lote");
+
 static uint16_t boot_id;
 
 static uint32_t crc_de(const void *p, size_t n)
@@ -92,7 +118,8 @@ static void caminho(uint32_t seg, char *buf, size_t tam)
 }
 
 // O n confere: um buraco no arquivo (pacote que nao foi gravado) pode conter lixo
-// antigo do cartao, ate um registro inteiro de outro arquivo
+// antigo do cartao, ate um registro inteiro de outro arquivo; na flash, o mesmo lugar
+// guarda o pacote n, n - fl_cap, n - 2*fl_cap...
 static bool registro_valido(const registro_t *r, uint32_t n)
 {
     return r->marca == FILA_MARCA && r->formato == FILA_FORMATO && r->n == n &&
@@ -102,6 +129,253 @@ static bool registro_valido(const registro_t *r, uint32_t n)
 static uint32_t maior(uint32_t a, uint32_t b)
 {
     return a > b ? a : b;
+}
+
+// (chamar com trava) n ainda esta na RAM?
+static bool na_ram(uint32_t n)
+{
+    return cabeca - n <= RAM_MAX && n >= inicio_ram && n < cabeca;
+}
+
+// (chamar com trava) primeiro n deste boot que ainda esta na RAM
+static uint32_t min_ram(void)
+{
+    return cabeca - inicio_ram > RAM_MAX ? cabeca - RAM_MAX : inicio_ram;
+}
+
+// (chamar com trava) todo n >= cauda que nao esta na RAM e menor que isto
+static uint32_t fronteira(void)
+{
+    uint32_t f = cauda;
+    if (estado == SD_OK) {
+        f = maior(f, gravado);
+    }
+    if (flash_ok) {
+        f = maior(f, no_flash);
+    }
+    return f;
+}
+
+// ---------------------------------------------------------------------------
+// Flash
+// ---------------------------------------------------------------------------
+
+static size_t endereco(uint32_t n)
+{
+    uint32_t setor = (n / FL_POR_SETOR) % fl_setores;
+    return (size_t)setor * FL_SETOR + (n % FL_POR_SETOR) * TAM;
+}
+
+static size_t endereco_cursor(uint32_t pos)
+{
+    return (size_t)(fl_setores + pos / FL_CUR_POR_SETOR) * FL_SETOR +
+           (pos % FL_CUR_POR_SETOR) * sizeof(cursor_t);
+}
+
+// Erro na flash (nao deve acontecer): segue com o cartao e a RAM
+static void falha_flash(const char *onde, esp_err_t err)
+{
+    if (!flash_ok) {
+        return;
+    }
+    ESP_LOGE(TAG, "Erro na flash (%s: %s). Seguindo sem a flash ate reiniciar.",
+             onde, esp_err_to_name(err));
+    xSemaphoreTake(trava, portMAX_DELAY);
+    flash_ok = false;
+    // O que so estava na flash se perdeu; o que esta na RAM continua
+    uint32_t m = min_ram();
+    if (estado == SD_OK) {
+        gravado = maior(gravado, m);
+    } else if (cauda < m) {
+        cauda = m;
+    }
+    xSemaphoreGive(trava);
+}
+
+static bool fl_ler(uint32_t n, registro_t *r)
+{
+    return esp_partition_read(part, endereco(n), r, TAM) == ESP_OK && registro_valido(r, n);
+}
+
+// Grava qtd registros a partir de n0, todos no mesmo setor. O primeiro pacote de um
+// setor apaga o setor, que guardava os pacotes de uma volta atras (n - fl_cap).
+static bool fl_gravar(uint32_t n0, const registro_t *regs, unsigned qtd)
+{
+    uint32_t setor = n0 / FL_POR_SETOR;
+    if (setor != fl_aberto) {
+        // Pacotes de uma volta atras que vao ser apagados (~40 min): se a AWS ainda
+        // nao confirmou e eles nao estao no cartao, se perdem
+        uint32_t fim_volta = setor * FL_POR_SETOR + FL_POR_SETOR;
+        if (fim_volta > fl_cap) {
+            uint32_t lim = fim_volta - fl_cap;
+            xSemaphoreTake(trava, portMAX_DELAY);
+            if (estado == SD_OK) {
+                // gravar_bloco pula o que nao conseguir ler
+            } else if (cauda < lim) {
+                descartados += lim - cauda;
+                cauda = lim;
+            }
+            xSemaphoreGive(trava);
+        }
+        esp_err_t err = esp_partition_erase_range(part, (size_t)(setor % fl_setores) * FL_SETOR,
+                                                  FL_SETOR);
+        if (err != ESP_OK) {
+            falha_flash("apagar", err);
+            return false;
+        }
+        fl_aberto = setor;
+    }
+    esp_err_t err = esp_partition_write(part, endereco(n0), regs, qtd * TAM);
+    if (err != ESP_OK) {
+        falha_flash("gravar", err);
+        return false;
+    }
+    return true;
+}
+
+// Log do cursor nos 2 ultimos setores: so cresce, o maior valido e o atual
+static void fl_salvar_cursor(uint32_t c)
+{
+    if (fl_cur_pos % FL_CUR_POR_SETOR == 0) {
+        esp_err_t err = esp_partition_erase_range(part, endereco_cursor(fl_cur_pos), FL_SETOR);
+        if (err != ESP_OK) {
+            falha_flash("apagar cursor", err);
+            return;
+        }
+    }
+    cursor_t cur = {.marca = CURSOR_MARCA, .cauda = c};
+    cur.crc = crc_de(&cur, offsetof(cursor_t, crc));
+    esp_err_t err = esp_partition_write(part, endereco_cursor(fl_cur_pos), &cur, sizeof(cur));
+    if (err != ESP_OK) {
+        falha_flash("gravar cursor", err);
+        return;
+    }
+    fl_cur_pos = (fl_cur_pos + 1) % (FL_SETORES_CUR * FL_CUR_POR_SETOR);
+    fl_cursor_salvo = c;
+    fl_tem_cursor = true;
+}
+
+static void fl_ler_cursor(void)
+{
+    int setor_max = -1;
+    for (uint32_t s = 0; s < FL_SETORES_CUR; s++) {
+        if (esp_partition_read(part, (size_t)(fl_setores + s) * FL_SETOR, lote,
+                               FL_CUR_POR_SETOR * sizeof(cursor_t)) != ESP_OK) {
+            continue;
+        }
+        const cursor_t *cur = (const cursor_t *)lote;
+        for (uint32_t i = 0; i < FL_CUR_POR_SETOR; i++) {
+            if (cur[i].marca == CURSOR_MARCA && cur[i].crc == crc_de(&cur[i], offsetof(cursor_t, crc)) &&
+                (!fl_tem_cursor || cur[i].cauda > fl_cursor_salvo)) {
+                fl_cursor_salvo = cur[i].cauda;
+                fl_tem_cursor = true;
+                setor_max = (int)s;
+            }
+        }
+    }
+    // Continua no outro setor (que sera apagado): o cursor atual fica onde esta
+    fl_cur_pos = setor_max == 0 ? FL_CUR_POR_SETOR : 0;
+}
+
+// Encontra os pacotes guardados na flash: o maior n valido (max) e, entre os que
+// ainda esperam envio (n >= cursor), o menor (min). Devolve quantos esperam envio.
+static uint32_t fl_varrer(uint32_t *min, uint32_t *max, bool *tem_algum)
+{
+    *tem_algum = false;
+    *max = 0;
+    for (int passo = 0; passo < 2; passo++) {
+        uint32_t limite = 0, qtd = 0;
+        if (passo == 1) {
+            if (!*tem_algum) {
+                return 0;
+            }
+            limite = fl_tem_cursor ? fl_cursor_salvo : 0;
+            if (*max + 1 > fl_cap) {
+                limite = maior(limite, *max + 1 - fl_cap);
+            }
+            *min = UINT32_MAX;
+        }
+        for (uint32_t s = 0; s < fl_setores; s++) {
+            if (esp_partition_read(part, (size_t)s * FL_SETOR, lote, sizeof(lote)) != ESP_OK) {
+                continue;
+            }
+            for (uint32_t i = 0; i < FL_POR_SETOR; i++) {
+                const registro_t *r = &lote[i];
+                if (r->marca != FILA_MARCA || (r->n / FL_POR_SETOR) % fl_setores != s ||
+                    r->n % FL_POR_SETOR != i || !registro_valido(r, r->n)) {
+                    continue;
+                }
+                if (passo == 0) {
+                    if (!*tem_algum || r->n > *max) {
+                        *max = r->n;
+                    }
+                    *tem_algum = true;
+                } else if (r->n >= limite) {
+                    qtd++;
+                    if (r->n < *min) {
+                        *min = r->n;
+                    }
+                }
+            }
+        }
+        if (passo == 1) {
+            return qtd;
+        }
+    }
+    return 0;
+}
+
+static bool fl_iniciar(void)
+{
+    part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)FL_SUBTIPO,
+                                    FL_NOME);
+    if (part == NULL || part->size / FL_SETOR <= FL_SETORES_CUR + 1) {
+        ESP_LOGW(TAG, "Sem a particao \"fila\" na flash (tabela de particoes antiga?)");
+        return false;
+    }
+    fl_setores = part->size / FL_SETOR - FL_SETORES_CUR;
+    fl_cap = fl_setores * FL_POR_SETOR;
+    fl_ler_cursor();
+    return true;
+}
+
+// Gravacao na flash: o que a AWS nao confirmou em 2 s (e ainda nao esta no cartao)
+static void gravar_flash(void)
+{
+    while (flash_ok) {
+        xSemaphoreTake(trava, portMAX_DELAY);
+        uint32_t ini = fronteira();
+        uint32_t agora = (uint32_t)relogio_uptime_ms();
+        unsigned qtd = 0;
+        for (uint32_t n = ini; n < cabeca && na_ram(n) && qtd < FL_POR_SETOR; n++) {
+            if (n != ini && n % FL_POR_SETOR == 0) {
+                break;   // proximo setor: proxima volta do laco
+            }
+            if (agora - ram[n % RAM_MAX].uptime_ms < FLASH_APOS_MS) {
+                break;
+            }
+            lote[qtd++] = ram[n % RAM_MAX];
+        }
+        xSemaphoreGive(trava);
+        if (qtd == 0 || !fl_gravar(ini, lote, qtd)) {
+            return;
+        }
+        xSemaphoreTake(trava, portMAX_DELAY);
+        no_flash = maior(no_flash, ini + qtd);
+        xSemaphoreGive(trava);
+    }
+}
+
+// Registro n que nao esta no cartao: da RAM ou da flash
+static bool obter(uint32_t n, registro_t *r)
+{
+    xSemaphoreTake(trava, portMAX_DELAY);
+    bool ram_ok = na_ram(n);
+    if (ram_ok) {
+        *r = ram[n % RAM_MAX];
+    }
+    xSemaphoreGive(trava);
+    return ram_ok || (flash_ok && fl_ler(n, r));
 }
 
 // ---------------------------------------------------------------------------
@@ -116,14 +390,14 @@ static void fechar(FILE **f)
     }
 }
 
-// Cartao com erro (removido, mal encaixado): segue so com a RAM ate reiniciar.
+// Cartao com erro (removido, mal encaixado): segue com a flash e a RAM ate reiniciar.
 // O que ja estava no cartao fica la e e enviado no proximo boot com o cartao bom.
 static void falha_sd(const char *onde)
 {
     if (estado != SD_OK) {
         return;
     }
-    ESP_LOGE(TAG, "Erro no cartao (%s). Seguindo so com a RAM ate reiniciar.", onde);
+    ESP_LOGE(TAG, "Erro no cartao (%s). Seguindo sem o cartao ate reiniciar.", onde);
     fechar(&f_escrita);
     fechar(&f_leitura);
     seg_escrita = seg_leitura = UINT32_MAX;
@@ -131,10 +405,19 @@ static void falha_sd(const char *onde)
 
     xSemaphoreTake(trava, portMAX_DELAY);
     estado = SD_FALHOU;
-    // O que so estava no cartao nao e mais acessivel neste boot
-    uint32_t min_ram = cabeca - inicio_ram > RAM_MAX ? cabeca - RAM_MAX : inicio_ram;
-    if (cauda < min_ram) {
-        cauda = min_ram;
+    if (flash_ok) {
+        // O que estava no cartao pode estar tambem na flash (le de la; o que nao
+        // estiver e pulado). Mais antigo que uma volta da flash, nao esta.
+        no_flash = maior(no_flash, gravado);
+        if (cabeca - cauda > fl_cap) {
+            cauda = cabeca - fl_cap;
+        }
+    } else {
+        // O que so estava no cartao nao e mais acessivel neste boot
+        uint32_t m = min_ram();
+        if (cauda < m) {
+            cauda = m;
+        }
     }
     xSemaphoreGive(trava);
 }
@@ -193,6 +476,15 @@ static bool gravar(uint32_t n, const registro_t *r)
     }
     proximo_escrita = n + 1;
     return true;
+}
+
+static bool sincronizar(void)
+{
+    if (f_escrita && (fflush(f_escrita) != 0 || fsync(fileno(f_escrita)) != 0)) {
+        falha_sd("gravar");
+        return false;
+    }
+    return estado == SD_OK;
 }
 
 static void salvar_cursor(uint32_t c)
@@ -344,20 +636,17 @@ static void recuperar(void)
             cauda = primeiro;   // sem cursor: reenvia tudo o que esta no cartao
         }
     }
-    inicio_ram = cabeca;
     cursor_salvo = tem_cursor ? cur : UINT32_MAX;
+}
+
+// Depois de recuperar: salva o cursor e apaga o que ja foi enviado
+static void arrumar_cartao(void)
+{
     if (arquivos_existem && cursor_salvo != cauda) {
         salvar_cursor(cauda);   // apagar_enviados precisa do cursor em dia
     }
-    if (cursor_salvo == cauda) {
+    if (estado == SD_OK && cursor_salvo == cauda) {
         apagar_enviados(cauda, gravado);
-    }
-
-    if (cabeca != cauda) {
-        ESP_LOGI(TAG, "Cartao: %lu pacotes guardados esperando envio",
-                 (unsigned long)(cabeca - cauda));
-    } else {
-        ESP_LOGI(TAG, "Cartao: nenhum pacote pendente");
     }
 }
 
@@ -398,16 +687,20 @@ static esp_err_t montar(void)
 }
 
 // ---------------------------------------------------------------------------
-// Tarefa: sem rede, grava no cartao, em bloco, o que passou de 1 min na RAM.
-// Com rede, so salva o cursor e apaga o que ja foi enviado do cartao.
+// Tarefa: sem rede, grava na flash o que passou de 2 s sem confirmacao e, em bloco,
+// no cartao o que passou de 1 min. Com rede, so salva os cursores e apaga do cartao
+// o que ja foi enviado.
 // ---------------------------------------------------------------------------
 
-// Hora de gravar? (chamar com trava)
+// Hora de gravar no cartao? (chamar com trava)
 static bool precisa_gravar(void)
 {
     uint32_t ini = maior(cauda, gravado);
     if (ini == cabeca) {
         return false;   // tudo confirmado ou ja no cartao
+    }
+    if (!na_ram(ini)) {
+        return true;    // atrasado: ja saiu da RAM (esta na flash)
     }
     uint32_t idade = (uint32_t)relogio_uptime_ms() - ram[ini % RAM_MAX].uptime_ms;
     return idade >= GRAVAR_APOS_MS || cabeca - ini >= GRAVAR_CHEIA;
@@ -429,26 +722,24 @@ static void gravar_bloco(void)
         xSemaphoreTake(trava, portMAX_DELAY);
         // A AWS pode confirmar no meio: o que ja foi confirmado nao precisa ir
         uint32_t n = maior(cauda, gravado);
-        bool tem = n < fim;
-        if (tem) {
-            r = ram[n % RAM_MAX];
-        }
         xSemaphoreGive(trava);
-        if (!tem || !gravar(n, &r)) {
+        if (n >= fim) {
             break;
+        }
+        // Fora da RAM e da flash: perdido, fica um buraco no arquivo
+        if (obter(n, &r)) {
+            if (!gravar(n, &r)) {
+                break;
+            }
+            qtd++;
         }
         xSemaphoreTake(trava, portMAX_DELAY);
         gravado = maior(gravado, n + 1);
         xSemaphoreGive(trava);
-        qtd++;
     }
-    if (estado == SD_OK && qtd > 0) {
-        if (fflush(f_escrita) != 0 || fsync(fileno(f_escrita)) != 0) {
-            falha_sd("gravar");
-        } else {
-            ESP_LOGI(TAG, "%u pacotes sem confirmacao da AWS gravados no cartao (#%lu a #%lu)",
-                     qtd, (unsigned long)primeiro, (unsigned long)(fim - 1));
-        }
+    if (qtd > 0 && sincronizar()) {
+        ESP_LOGI(TAG, "%u pacotes sem confirmacao da AWS gravados no cartao (#%lu a #%lu)",
+                 qtd, (unsigned long)primeiro, (unsigned long)(fim - 1));
     }
     // Com o cursor junto, um boot depois de queda de energia nao reenvia o que ja foi
     if (estado == SD_OK && arquivos_existem) {
@@ -479,28 +770,132 @@ static void manter_cartao(void)
     xSemaphoreGive(trava_sd);
 }
 
+// Cursor da flash: so enquanto pode haver pacote dela esperando envio (n >= cursor)
+static void manter_flash(void)
+{
+    if (!flash_ok) {
+        return;
+    }
+    xSemaphoreTake(trava, portMAX_DELAY);
+    uint32_t c = cauda, nf = no_flash;
+    xSemaphoreGive(trava);
+    if (!fl_tem_cursor || (c > fl_cursor_salvo && nf > fl_cursor_salvo)) {
+        fl_salvar_cursor(c);
+    }
+}
+
 static void fila_task(void *arg)
 {
     (void)arg;
     int64_t ultimo_cursor = relogio_uptime_ms();
 
-    while (estado == SD_OK) {
+    while (estado == SD_OK || flash_ok) {
         vTaskDelay(pdMS_TO_TICKS(500));
 
-        xSemaphoreTake(trava, portMAX_DELAY);
-        bool gravar_agora = precisa_gravar();
-        xSemaphoreGive(trava);
-        if (gravar_agora) {
-            gravar_bloco();
+        gravar_flash();
+
+        if (estado == SD_OK) {
+            xSemaphoreTake(trava, portMAX_DELAY);
+            bool gravar_agora = precisa_gravar();
+            xSemaphoreGive(trava);
+            if (gravar_agora) {
+                gravar_bloco();
+            }
         }
 
         int64_t agora = relogio_uptime_ms();
         if (agora - ultimo_cursor >= CURSOR_MS) {
             ultimo_cursor = agora;
             manter_cartao();
+            manter_flash();
         }
     }
     vTaskDelete(NULL);
+}
+
+// ---------------------------------------------------------------------------
+// Inicio: junta o que ficou no cartao e na flash (depois de uma queda de energia)
+// ---------------------------------------------------------------------------
+
+static void recuperar_tudo(void)
+{
+    uint32_t fl_min = 0, fl_max = 0;
+    bool fl_algum = false;
+    uint32_t fl_pendentes = 0;
+    if (flash_ok) {
+        fl_pendentes = fl_varrer(&fl_min, &fl_max, &fl_algum);
+    }
+
+    xSemaphoreTake(trava_sd, portMAX_DELAY);
+    if (estado == SD_OK) {
+        recuperar();
+    } else {
+        cauda = cabeca = gravado = 0;
+    }
+    bool pendente = cauda != cabeca || fl_pendentes > 0;
+
+    // Numeracao sempre crescente: depois de tudo o que esta no cartao e na flash.
+    // Na flash, comeca num setor novo (o setor do ultimo pacote pode ter pendentes).
+    uint32_t novo = cabeca;
+    if (flash_ok) {
+        if (fl_algum) {
+            novo = maior(novo, fl_max + 1);
+        }
+        if (fl_tem_cursor) {
+            novo = maior(novo, fl_cursor_salvo);
+        }
+        novo = (novo + FL_POR_SETOR - 1) / FL_POR_SETOR * FL_POR_SETOR;
+    }
+
+    if (fl_pendentes > 0 && estado == SD_OK) {
+        // Pacotes que nao chegaram ao cartao (energia caiu antes do bloco de 1 min):
+        // vao para o cartao agora
+        if (!arquivos_existem) {
+            cauda = gravado = fl_min;
+            seg_min = fl_min / SEG_MAX;
+        }
+        static registro_t r;
+        unsigned copiados = 0;
+        for (uint32_t n = maior(fl_min, gravado); n <= fl_max && estado == SD_OK; n++) {
+            if (fl_ler(n, &r)) {
+                if (!gravar(n, &r)) {
+                    break;
+                }
+                copiados++;
+            }
+        }
+        if (copiados > 0 && sincronizar()) {
+            ESP_LOGI(TAG, "%u pacotes da flash (energia caiu sem rede) copiados para o cartao",
+                     copiados);
+        }
+    } else if (fl_pendentes > 0) {
+        cauda = fl_min;   // sem cartao: a flash e a fila
+    }
+
+    xSemaphoreTake(trava, portMAX_DELAY);
+    if (!pendente) {
+        cauda = novo;
+    }
+    cabeca = gravado = no_flash = inicio_ram = novo;
+    if (flash_ok && estado != SD_OK && cabeca - cauda > fl_cap) {
+        cauda = cabeca - fl_cap;   // cartao falhou na copia: so a flash, ate uma volta atras
+    }
+    xSemaphoreGive(trava);
+
+    if (estado == SD_OK) {
+        arrumar_cartao();
+    }
+    xSemaphoreGive(trava_sd);
+
+    const char *onde = estado == SD_OK ? (flash_ok ? "cartao e flash" : "cartao") : "flash";
+    if (estado == SD_OK || flash_ok) {
+        if (cabeca != cauda) {
+            ESP_LOGI(TAG, "Fila (%s): %lu pacotes guardados esperando envio", onde,
+                     (unsigned long)(cabeca - cauda));
+        } else {
+            ESP_LOGI(TAG, "Fila (%s): nenhum pacote pendente", onde);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -518,24 +913,33 @@ esp_err_t fila_iniciar(void)
         boot_id = (uint16_t)esp_random();
     } while (boot_id == 0);
 
+    flash_ok = fl_iniciar();
+
     esp_err_t err = montar();
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Sem cartao microSD (%s): fila so na RAM (%d pacotes, ~%d s)",
-                 esp_err_to_name(err), RAM_MAX, RAM_MAX * 220 / 1000);
+        if (flash_ok) {
+            ESP_LOGW(TAG, "Sem cartao microSD (%s): fila na flash (%lu pacotes, ~%lu min)",
+                     esp_err_to_name(err), (unsigned long)fl_cap,
+                     (unsigned long)(fl_cap * 220 / 60000));
+        } else {
+            ESP_LOGW(TAG, "Sem cartao microSD (%s): fila so na RAM (%d pacotes, ~%d s)",
+                     esp_err_to_name(err), RAM_MAX, RAM_MAX * 220 / 1000);
+        }
         estado = SD_SEM_CARTAO;
-        return err;
+    } else {
+        estado = SD_OK;
     }
-    estado = SD_OK;
-    xSemaphoreTake(trava_sd, portMAX_DELAY);
-    recuperar();
-    xSemaphoreGive(trava_sd);
-    if (estado != SD_OK) {
-        return ESP_FAIL;   // cartao falhou na recuperacao: segue so com a RAM
+
+    recuperar_tudo();
+
+    if (estado != SD_OK && !flash_ok) {
+        return ESP_FAIL;   // so RAM
     }
     if (xTaskCreate(fila_task, "fila_task", 4096, NULL, 3, NULL) != pdPASS) {
         xSemaphoreTake(trava_sd, portMAX_DELAY);
         falha_sd("criar tarefa");
         xSemaphoreGive(trava_sd);
+        falha_flash("criar tarefa", ESP_ERR_NO_MEM);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -555,16 +959,17 @@ void fila_acrescentar(registro_t *r)
     r->formato = FILA_FORMATO;
 
     xSemaphoreTake(trava, portMAX_DELAY);
-    if (estado == SD_OK) {
-        if (cabeca - maior(cauda, gravado) >= RAM_MAX) {
-            // O mais antigo ainda nao foi confirmado nem gravado (cartao lento ou
-            // pacotes chegando rapido demais): perde ele
-            uint32_t n0 = cabeca - RAM_MAX;
+    if (cabeca - fronteira() >= RAM_MAX) {
+        // O mais antigo vai sair da RAM sem estar confirmado, na flash ou no cartao
+        // (gravacao atrasada ou so RAM): perde ele
+        uint32_t n0 = cabeca - RAM_MAX;
+        if (flash_ok) {
+            no_flash = n0 + 1;
+        } else if (estado == SD_OK) {
             gravado = n0 + 1;
-            descartados++;
+        } else {
+            cauda = n0 + 1;
         }
-    } else if (cabeca - cauda >= RAM_MAX) {
-        cauda++;   // so RAM: descarta o mais antigo
         descartados++;
     }
     r->n = cabeca;
@@ -606,15 +1011,24 @@ fila_leitura_t fila_ler(uint32_t n, registro_t *r)
         xSemaphoreGive(trava);
         return FILA_INDISPONIVEL;
     }
-    if (cabeca - n <= RAM_MAX && n >= inicio_ram) {   // ainda na RAM
+    if (na_ram(n)) {
         *r = ram[n % RAM_MAX];
         xSemaphoreGive(trava);
         return FILA_OK;
     }
+    bool do_cartao = estado == SD_OK && n < gravado;
     xSemaphoreGive(trava);
 
-    // Mais antigo: so no cartao (n < gravado). Se nao foi gravado (perdido com a RAM
-    // cheia), o lugar dele no arquivo e um buraco e a leitura da FILA_CORROMPIDO.
+    if (!do_cartao) {
+        // Na flash; se nao estiver (perdido), FILA_CORROMPIDO e o envio pula
+        if (flash_ok) {
+            return fl_ler(n, r) ? FILA_OK : FILA_CORROMPIDO;
+        }
+        return estado == SD_OK ? FILA_CORROMPIDO : FILA_INDISPONIVEL;
+    }
+
+    // No cartao (n < gravado). Se nao foi gravado (perdido), o lugar dele no arquivo e
+    // um buraco e a leitura da FILA_CORROMPIDO.
     fila_leitura_t res = FILA_INDISPONIVEL;
     xSemaphoreTake(trava_sd, portMAX_DELAY);
     if (estado == SD_OK) {
@@ -669,23 +1083,22 @@ unsigned fila_descartados(void)
     return descartados;
 }
 
-bool fila_no_sd(void)
+const char *fila_onde(void)
 {
-    return estado == SD_OK;
+    return estado == SD_OK ? "SD" : (flash_ok ? "flash" : "RAM");
 }
 
 void fila_texto(char *buf, size_t tam)
 {
     unsigned long pendentes = (unsigned long)(fila_cabeca() - fila_cauda());
-    switch (estado) {
-    case SD_OK:
+    if (estado == SD_OK) {
         snprintf(buf, tam, "SD: ok, fila %lu", pendentes);
-        break;
-    case SD_FALHOU:
+    } else if (flash_ok) {
+        snprintf(buf, tam, "%s, flash %lu",
+                 estado == SD_FALHOU ? "SD erro" : "Sem SD", pendentes);
+    } else if (estado == SD_FALHOU) {
         snprintf(buf, tam, "SD: falhou (so RAM)");
-        break;
-    default:
+    } else {
         snprintf(buf, tam, "SD: sem cartao");
-        break;
     }
 }

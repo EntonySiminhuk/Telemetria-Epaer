@@ -371,7 +371,7 @@ bool nuvem_linha_status(char *buf, size_t tam)
     if (!rede_conectada()) {
         // Sem rede: mostra quanto esta guardado esperando envio
         if (rede_estado() == REDE_PROCURANDO && pendentes > 0) {
-            snprintf(buf, tam, "Sem rede %s:%lu", fila_no_sd() ? "SD" : "RAM", pendentes);
+            snprintf(buf, tam, "Sem rede %s:%lu", fila_onde(), pendentes);
             return true;
         }
         return false;

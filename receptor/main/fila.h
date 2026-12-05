@@ -7,21 +7,28 @@
 //   [cauda, cabeca)  pacotes ainda nao confirmados pela AWS
 //
 // Os ultimos 384 pacotes (~84 s) ficam na RAM. Com Wi-Fi e AWS, o pacote sai da RAM
-// direto para a nuvem e nada e gravado no cartao (poupa o microSD).
+// direto para a nuvem e nada e gravado (nem na flash, nem no cartao).
 //
-// Com o cartao microSD (modulo SPI azul de 6 pinos):
-//   - pacote que a AWS nao confirmou em 1 minuto (sem rede) vai para o cartao, num
-//     bloco de uma vez so, com um unico fsync: ~1 gravacao por minuto sem rede.
+// Flash do micro (particao "fila", 1 MB): area de espera contra queda de energia.
+//   - pacote que a AWS nao confirmou em 2 s (sem rede) e gravado na flash na hora.
+//     Uma queda de energia sem rede perde so os ultimos ~2 s.
+//   - fila circular de 254 setores (42 pacotes cada, ~40 min); o cursor (cauda) fica
+//     nos 2 ultimos setores, salvo a cada 10 s so enquanto ha pacotes na flash.
+//   - depois de reiniciar: com cartao, o que estava na flash vai para o cartao; sem
+//     cartao, a flash e a fila (~40 min; passando disso, os mais antigos se perdem).
+//
+// Cartao microSD (modulo SPI azul de 6 pinos): o deposito grande, para quedas longas.
+//   - pacote que a AWS nao confirmou em 1 minuto vai para o cartao, num bloco de uma
+//     vez so, com um unico fsync: ~1 gravacao por minuto sem rede.
 //     Arquivos /sd/fila/NNNNNNNN.BIN, 2000 pacotes por arquivo, registros de 96
-//     bytes com CRC. Uma queda de energia sem rede perde ate ~1 min (o que estava
-//     so na RAM); o que ja foi para o cartao fica.
+//     bytes com CRC.
 //   - a posicao da cauda fica em /sd/fila/CURSOR.BIN (salva a cada 10 s, so enquanto
 //     ha pacotes no cartao). Depois de reiniciar, o envio continua dali (a chave
 //     voo + ts no DynamoDB evita duplicar o que for reenviado).
 //   - um arquivo e apagado quando todos os pacotes dele foram confirmados.
 //
-// Sem cartao (ou se ele falhar), a fila fica so na RAM: 384 pacotes (~84 s); se
-// encher, os mais antigos sao descartados.
+// Sem cartao e sem a particao da flash, a fila fica so na RAM: 384 pacotes (~84 s);
+// se encher, os mais antigos sao descartados.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -76,8 +83,8 @@ void fila_confirmar(uint32_t nova_cauda);
 // Pacotes descartados (fila cheia) desde o boot
 unsigned fila_descartados(void);
 
-// true: fila no cartao; false: so na RAM
-bool fila_no_sd(void);
+// Onde a fila e guardada: "SD", "flash" (sem cartao) ou "RAM"
+const char *fila_onde(void);
 
 // Texto curto para o display, ate 21 colunas: "SD: 123 na fila", "SD: sem cartao"...
 void fila_texto(char *buf, size_t tam);

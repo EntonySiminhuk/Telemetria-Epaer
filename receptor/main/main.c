@@ -380,8 +380,8 @@ void app_main(void)
         return;
     }
 
-    // Fila de envio: no cartao microSD, se houver (senao so na RAM). Antes da tarefa de
-    // recepcao, porque recupera o que ficou gravado no cartao.
+    // Fila de envio: RAM, flash do micro e cartao microSD (se houver). Antes da tarefa de
+    // recepcao, porque recupera o que ficou gravado na flash e no cartao.
     fila_iniciar();
 
     // Wi-Fi: conecta sozinho numa rede salva (ou abre a configuracao se nao houver
