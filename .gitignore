@@ -6,3 +6,6 @@ certificados/
 *.pem
 *.pem.crt
 *.pem.key
+
+# Configuracao local do Claude Code (nao vai para o repositorio)
+.claude/
