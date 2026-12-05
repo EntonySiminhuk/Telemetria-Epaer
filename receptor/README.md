@@ -327,8 +327,8 @@ Com o Wi-Fi conectado, a linha mostra o envio para a AWS:
 | `AWS: ok fila N` | Conectado, esvaziando N pacotes acumulados |
 | `AWS: falhou (log)` | A conexão falhou; o motivo está no log (`NUVEM`). Tenta de novo a cada 5 s |
 
-Sem rede, com pacotes guardados esperando envio, a linha mostra `Sem rede SD:N` (no cartão) ou
-`Sem rede RAM:N` (sem cartão).
+Sem rede, com pacotes guardados esperando envio, a linha mostra `Sem rede SD:N` (com cartão),
+`Sem rede flash:N` (sem cartão) ou `Sem rede RAM:N` (sem cartão e sem a partição `fila`).
 
 Se a conexão falhar, o motivo aparece no log da serial e na página (**Última tentativa**):
 `senha recusada`, `rede fora de alcance`, `usuario/senha recusados` (Enterprise), `falha ao associar` ou `sinal perdido`.
@@ -366,12 +366,13 @@ do IoT Core grava no DynamoDB e o dashboard mostra, sem nenhum PC no meio.
   reinicia (`_r1`, `_r2`... no mesmo minuto).
   O receptor reiniciado no meio do voo (queda de energia, cabo) continua o mesmo voo se o
   contador seguiu em frente e faz menos de 15 min (estado salvo na NVS a cada 10 s).
-- **Com rede**: o pacote sai da RAM direto para a AWS; nada é gravado no cartão.
-- **Sem rede**: os pacotes acumulam na RAM (até 384, ~84 s). O que a AWS não confirmou em
-  **1 minuto** vai para o **cartão microSD** num bloco só, e tudo é enviado em ordem quando a
-  conexão volta; cada arquivo é apagado do cartão depois que a AWS confirmou todos os pacotes
-  dele (veja [Cartão microSD](#cartão-microsd)). Sem cartão, a fila fica só na RAM; numa queda
-  maior que ~84 s, os mais antigos são descartados (o log mostra quantos).
+- **Com rede**: o pacote sai da RAM direto para a AWS; nada é gravado (nem na flash, nem no
+  cartão).
+- **Sem rede**: o que a AWS não confirmou em **2 s** é gravado na hora na **flash do micro**
+  (protege contra queda de energia) e o que não confirmou em **1 minuto** vai para o **cartão
+  microSD** num bloco só. Tudo é enviado em ordem quando a conexão volta (veja
+  [Fila sem rede: flash e cartão](#fila-sem-rede-flash-e-cartão)). Sem cartão, a flash é a
+  fila (~40 min); passando disso, os mais antigos são descartados (o log mostra quantos).
 
 A cada 30 s o log mostra o resumo do envio:
 
@@ -410,11 +411,37 @@ Assim os pacotes guardados no cartão durante uma queda ficam com a hora em que 
 receptor, e não com a hora do reenvio. Se a regra for recriada, use esse SQL (ou rode
 [nuvem/ajustar_regra_iot.py](../nuvem/ajustar_regra_iot.py), veja o README do dashboard).
 
+## Fila sem rede: flash e cartão
+
+Enquanto não há rede (ou enquanto a AWS não confirma), os pacotes são guardados em três
+níveis e enviados em ordem quando a conexão volta, inclusive depois de desligar e religar o
+receptor:
+
+| Onde | Quando o pacote vai para lá | Capacidade | Para que serve |
+|---|---|---|---|
+| RAM | sempre, ao chegar | 384 pacotes (~84 s) | envio direto com rede |
+| Flash do micro (partição `fila`, 1 MB) | sem confirmação da AWS há **2 s** | 10.668 pacotes (~40 min) | não perder o último minuto numa queda de energia |
+| Cartão microSD (opcional) | sem confirmação da AWS há **1 minuto**, em bloco | dias (~1,5 MB por hora) | quedas de rede longas |
+
+- **Com rede** a AWS confirma em menos de 1 s: nada é gravado, nem na flash nem no cartão.
+- **Queda de energia sem rede**: perde-se só o que chegou nos últimos ~2 s. Ao religar, o que
+  estava na flash e ainda não tinha ido para o cartão é copiado para ele (log `pacotes da flash
+  (energia caiu sem rede) copiados para o cartao`) e o envio continua.
+- **Sem cartão**, a flash é a fila: ~40 min sem rede. Passando disso, os mais antigos são
+  descartados (contados em `descartados` no log).
+- **Flash**: fila circular de 254 setores de 4 kB (42 pacotes cada). Os pacotes de cada setor
+  são gravados à medida que chegam; o setor só é apagado quando a fila dá a volta, então o
+  desgaste é desprezível (cada setor é apagado uma vez a cada ~40 min sem rede). A posição do
+  primeiro pacote não confirmado fica nos 2 últimos setores da partição, salva a cada 10 s só
+  enquanto há pacotes na flash.
+- `idf.py flash` **não apaga** a partição `fila`; `idf.py erase-flash` apaga (junto com as redes
+  Wi-Fi salvas).
+
 ## Cartão microSD
 
-Guarda os pacotes enquanto não há rede (ou enquanto a AWS não confirma) e envia tudo quando a
-conexão volta, inclusive depois de desligar e religar o receptor. Com rede, o cartão não é
-usado. É opcional: sem o cartão, o receptor funciona igual, só com uma fila de ~84 s na RAM.
+O depósito grande da fila, para quedas de rede longas (veja
+[Fila sem rede: flash e cartão](#fila-sem-rede-flash-e-cartão)). Com rede, o cartão não é
+usado. É opcional: sem o cartão, o receptor funciona igual, com a fila de ~40 min na flash.
 
 ### Ligação (módulo azul de 6 pinos, "MicroSD Card Adapter")
 
@@ -448,8 +475,9 @@ Para poupar o cartão, ele só é gravado quando falta rede, e em blocos:
   192 kB). Cada pacote é um registro de 96 bytes com CRC e o próprio número: o pacote binário,
   RSSI, SNR, hora (`ts`) e voo. Um registro pela metade (queda de energia no meio da gravação) é
   detectado no próximo boot.
-- **Queda de energia sem rede**: o que já foi para o cartão fica; perde-se o que ainda estava só
-  na RAM (até ~1 min). Com rede não se perde nada que a AWS já confirmou.
+- **Queda de energia sem rede**: o que já foi para o cartão fica, e o que ainda não tinha ido
+  (até ~1 min) está na flash e vai para o cartão no próximo boot. Perde-se só o que chegou nos
+  últimos ~2 s.
 - O envio segue a ordem de chegada. A posição do primeiro pacote ainda não confirmado pela AWS
   fica em `fila/CURSOR.BIN`, salva a cada 10 s **só enquanto há pacotes no cartão**. Depois de
   reiniciar, o envio continua dali; o que for reenviado não duplica nada no DynamoDB (voo + ts).
@@ -461,12 +489,12 @@ Pacotes que chegaram antes do relógio acertar (sem SNTP e sem hora do GPS) e qu
 depois de um reinício vão sem `ts`; a regra do IoT Core usa a hora do servidor.
 
 Se o cartão der erro com o receptor ligado (mau contato, cartão retirado), o log mostra
-`Erro no cartao` e a fila passa para a RAM até reiniciar. O que já estava gravado continua no
+`Erro no cartao` e a fila passa para a flash até reiniciar. O que já estava gravado continua no
 cartão e é enviado no próximo boot com o cartão funcionando.
 
-O display mostra o estado do cartão na tela inicial (`SD: ok, fila N`, `SD: sem cartao` ou
-`SD: falhou (so RAM)`) e, sem rede, a linha 1 mostra quantos pacotes estão guardados
-(`Sem rede SD:1234`).
+O display mostra o estado da fila na tela inicial (`SD: ok, fila N`, `Sem SD, flash N`,
+`SD erro, flash N`; sem a partição `fila`, `SD: sem cartao` ou `SD: falhou (so RAM)`) e, sem
+rede, a linha 1 mostra quantos pacotes estão guardados (`Sem rede SD:1234`).
 
 ## LED de rede
 
@@ -475,7 +503,7 @@ O LED branco da própria placa (GPIO 35) mostra se os pacotes estão indo para a
 | LED | Significado |
 |---|---|
 | Aceso fixo | Com rede: Wi-Fi e AWS conectados, os pacotes estão indo para a nuvem |
-| Piscando devagar (1 vez por segundo) | Sem rede: os pacotes ficam guardados no cartão (ou na RAM) |
+| Piscando devagar (1 vez por segundo) | Sem rede: os pacotes ficam guardados na flash e no cartão |
 | Piscando rápido | Página de configuração do Wi-Fi aberta |
 
 "Com rede" quer dizer que a AWS está conectada, não só o Wi-Fi: numa rede com login no
@@ -515,7 +543,7 @@ regulador DC-DC. Cada pacote (33 bytes) ocupa o ar por ~72 ms; o transmissor env
 | [main/relogio.c](main/relogio.c) / [main/relogio.h](main/relogio.h) | Relógio pelo SNTP ou pela hora do GPS (campo `ts`) |
 | [main/voo.c](main/voo.c) / [main/voo.h](main/voo.h) | Id do voo (campo `voo`), salvo na NVS |
 | [main/led.c](main/led.c) / [main/led.h](main/led.h) | LED de rede (aceso = com rede, piscando = sem rede) |
-| [main/fila.c](main/fila.c) / [main/fila.h](main/fila.h) | Fila de envio: últimos pacotes na RAM; sem rede, grava em bloco no cartão microSD o que passou de 1 min, com recuperação depois de queda de energia |
+| [main/fila.c](main/fila.c) / [main/fila.h](main/fila.h) | Fila de envio: últimos pacotes na RAM; sem rede, grava na flash o que passou de 2 s e em bloco no cartão microSD o que passou de 1 min, com recuperação depois de queda de energia |
 | [main/idf_component.yml](main/idf_component.yml) | Componente baixado do registro da Espressif (`espressif/mqtt`) |
 | [main/lora.c](main/lora.c) / [main/lora.h](main/lora.h) | Driver do SX1262 por SPI (recepção contínua e transmissão) e parâmetros do rádio |
 | [main/oled.c](main/oled.c) / [main/oled.h](main/oled.h) | Driver do SSD1306 por I2C com fonte 5x7 (21 colunas x 8 linhas) |
@@ -523,7 +551,7 @@ regulador DC-DC. Cada pacote (33 bytes) ocupa o ar por ~72 ms; o transmissor env
 | [main/rede_cfg.c](main/rede_cfg.c) / [main/rede_cfg.h](main/rede_cfg.h) | Redes salvas na NVS (até 5) |
 | [main/portal.c](main/portal.c) / [main/portal.h](main/portal.h) | Servidor web e DNS da página de configuração |
 | [main/portal.html](main/portal.html) | Página de configuração (embutida no firmware) |
-| [partitions.csv](partitions.csv) | Tabela de partições: NVS + app de 3 MB (flash de 8 MB) |
+| [partitions.csv](partitions.csv) | Tabela de partições: NVS + app de 3 MB + fila de 1 MB (flash de 8 MB) |
 | [main/CMakeLists.txt](main/CMakeLists.txt) | Componentes usados (GPIO, I2C, SPI, Wi-Fi, servidor web, MQTT), certificado da AWS embutido e avisos tratados como erro (`-Wall -Wextra -Werror`) |
 | [CMakeLists.txt](CMakeLists.txt) | Projeto `lora-receptor` com `MINIMAL_BUILD`: compila só os componentes necessários |
 | [.clangd](.clangd) | Configuração do analisador do editor |
@@ -586,9 +614,10 @@ dashboard lê não pode estar aberta ao mesmo tempo no PuTTY ou no `idf.py monit
 | A página não abre sozinha no celular | Desligue os dados móveis ou acesse `http://192.168.4.1` no navegador. |
 | `AWS: falhou (log)` com `esp-tls ... socket` no log | Sem internet de verdade (rede com login no navegador), certificado inativo no console da AWS ou client id fora da policy. Confira também se a ponte da serial não está rodando ao mesmo tempo. |
 | `AWS: conectando...` que nunca conecta | A rede pode bloquear a porta 443 para fora (raro). Teste com o roteador do celular. |
-| `descartados` aumentando no log `NUVEM` | Sem cartão: ficou mais de ~84 s sem conexão com a AWS e os pacotes mais antigos se perderam (continuam só na serial). Use o cartão microSD. |
+| `descartados` aumentando no log `NUVEM` | Sem cartão: ficou mais de ~40 min sem conexão com a AWS e os pacotes mais antigos se perderam (continuam no log de voo do transmissor). Use o cartão microSD. |
+| `Sem a particao "fila" na flash` no log | O receptor foi gravado com a tabela de partições antiga: grave de novo com `idf.py -p COMx flash` (grava a tabela nova). |
 | `Sem cartao microSD (...)` no log com o cartão colocado | Confira a ligação (VCC no **5V**, MISO 7, MOSI 6, SCK 5, CS 4), se o cartão está em **FAT32** e se foi colocado antes de ligar. `ESP_ERR_TIMEOUT`/`0x107` costuma ser fio solto; `ESP_FAIL` costuma ser cartão sem FAT32. |
-| `Erro no cartao (...)` com o receptor ligado | Mau contato ou cartão retirado. A fila passa para a RAM; reinicie o receptor com o cartão bem encaixado. |
+| `Erro no cartao (...)` com o receptor ligado | Mau contato ou cartão retirado. A fila passa para a flash; reinicie o receptor com o cartão bem encaixado. |
 | `Compilando SEM o envio para a AWS` ao compilar | Faltam os arquivos em `certificados/` (veja [Certificado na compilação](#certificado-na-compilação)). |
 | `Could not open COM.. Acesso negado` | A porta está aberta por outro programa (PuTTY, monitor serial, dashboard). Feche-o e grave de novo. |
 | Aviso de Unicode do `idf.py` | Só afeta o terminal do Windows. Ative "UTF-8 Beta" nas configurações regionais ou defina `PYTHONUTF8=1`. |

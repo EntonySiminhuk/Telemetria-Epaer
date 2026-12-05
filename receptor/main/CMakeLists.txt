@@ -2,7 +2,7 @@ idf_component_register(
     SRCS main.c oled.c lora.c rede.c rede_cfg.c portal.c telemetria.c relogio.c voo.c nuvem.c fila.c led.c
     PRIV_REQUIRES esp_driver_gpio esp_driver_i2c esp_driver_spi esp_timer
                   esp_wifi esp_netif esp_event nvs_flash esp_http_server wpa_supplicant lwip
-                  espressif__mqtt fatfs esp_driver_sdspi sdmmc
+                  espressif__mqtt fatfs esp_driver_sdspi sdmmc esp_partition
     EMBED_TXTFILES portal.html
 )
 

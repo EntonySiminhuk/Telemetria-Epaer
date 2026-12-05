@@ -4,3 +4,7 @@
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
 factory,  app,  factory, 0x10000,  0x300000,
+# Fila de envio na flash (main/fila.c): guarda na hora o pacote que a AWS nao confirmou,
+# antes de ir para o cartao. 254 setores de pacotes (~40 min) + 2 setores do cursor.
+# Gravar o firmware (idf.py flash) nao apaga esta particao.
+fila,     data, 0x41,    0x310000, 0x100000,
