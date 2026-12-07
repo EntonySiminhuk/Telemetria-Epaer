@@ -11,6 +11,13 @@
 #include "oled.h"
 #include "lora.h"
 #include "pacote.h"
+#include "rede.h"
+#include "relogio.h"
+#include "telemetria.h"
+#include "voo.h"
+#include "nuvem.h"
+#include "fila.h"
+#include "led.h"
 
 static const char *TAG = "RX";
 
@@ -26,9 +33,6 @@ static const char *TAG = "RX";
 // Heltec WiFi LoRa 32 V3: Vext (GPIO36) alimenta o pino 3V3 "Vext" e o OLED.
 // Nivel LOW = ligado.
 #define VEXT_PIN    GPIO_NUM_36
-
-// Fuso horario usado para mostrar a hora do GPS (Brasilia = UTC-3)
-#define FUSO_HORARIO   (-3)
 
 // ---------------------------------------------------------------------------
 // PACOTE RECEBIDO: struct binaria pacote_t de 33 bytes, versao 2 (pacote.h,
@@ -54,27 +58,10 @@ static const char *TAG = "RX";
 //   ACC:42,0.012,-0.034,1.002
 // ---------------------------------------------------------------------------
 #define PACOTE_SEP        " - "
-#define PACOTE_DATA_ZERO  "00/00/0000 00:00:00"   // GPS ainda sem hora
 #define PACOTE_MAX        64                      // buffer de recepcao (o pacote tem 33 bytes)
 #define SAIDA_PREFIXO     "TLM:"
 #define SAIDA_EXT         "EXT:"
 #define SAIDA_ACC         "ACC:"
-
-typedef struct {
-    unsigned contador;
-    char     data[20];  // "DD/MM/AAAA HH:MM:SS", horario de Brasilia (zerada: GPS sem hora)
-    double   lat, lon;  // graus (0 = GPS sem posicao)
-    int      sats;
-    float    vel;       // m/s sobre o solo (GPS)
-    float    roll;      // graus
-    float    pitch;     // graus
-    float    rumo;      // graus, magnetico (0 = sem magnetometro ou GY-91 sem dados)
-    float    alt;       // m, altura sobre o solo (0 = onde o transmissor ligou)
-    float    ax, ay, az; // g, aceleracao nos eixos do GY-91
-    unsigned flags;     // PKT_F_*
-    bool     com_posicao;
-    bool     com_hora;
-} telemetria_t;
 
 // Estatisticas de recepcao
 typedef struct {
@@ -95,75 +82,6 @@ static bool oled_ok;
 // ---------------------------------------------------------------------------
 // Interpretacao do pacote recebido
 // ---------------------------------------------------------------------------
-
-// Evita imprimir "-0.0" quando o valor arredonda para zero
-static float sem_menos_zero(float v, float escala)
-{
-    return (roundf(v * escala) == 0.0f) ? 0.0f : v;
-}
-
-typedef enum {
-    DEC_OK,
-    DEC_TAMANHO,   // nao tem 33 bytes: nao e um pacote deste projeto
-    DEC_VERSAO,    // versao diferente: transmissor e receptor com firmwares diferentes
-} decodifica_t;
-
-// Converte o pacote binario nas unidades normais
-static decodifica_t telemetria_decodifica(const uint8_t *buf, int n, telemetria_t *t)
-{
-    if (n != (int)sizeof(pacote_t)) {
-        return DEC_TAMANHO;
-    }
-    pacote_t p;
-    memcpy(&p, buf, sizeof(p));   // memcpy: o buffer nao esta alinhado
-    if (p.versao != PACOTE_VERSAO) {
-        return DEC_VERSAO;
-    }
-
-    memset(t, 0, sizeof(*t));
-    t->contador = p.seq;
-    t->flags = p.flags;
-    t->com_posicao = (p.flags & PKT_F_POSICAO) != 0;
-    t->com_hora = (p.flags & PKT_F_GPS_VIVO) && p.unix_s != 0;
-
-    if (t->com_hora) {
-        time_t local = (time_t)p.unix_s + FUSO_HORARIO * 3600;
-        struct tm tm;
-        gmtime_r(&local, &tm);
-        char tmp[64];
-        snprintf(tmp, sizeof(tmp), "%02d/%02d/%04d %02d:%02d:%02d", tm.tm_mday, tm.tm_mon + 1,
-                 tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
-        memcpy(t->data, tmp, sizeof(t->data) - 1);
-        t->data[sizeof(t->data) - 1] = '\0';
-    } else {
-        memcpy(t->data, PACOTE_DATA_ZERO, sizeof(t->data));
-    }
-
-    if (t->com_posicao) {
-        t->lat = p.lat_e7 / 1e7;
-        t->lon = p.lon_e7 / 1e7;
-    }
-    t->sats = (p.flags & PKT_F_GPS_VIVO) ? p.sats : 0;
-    if (p.flags & PKT_F_VEL) {
-        t->vel = p.vel_cms / 100.0f;
-    }
-    if (p.flags & PKT_F_IMU) {
-        t->roll = p.roll_cd / 100.0f;
-        t->pitch = p.pitch_cd / 100.0f;
-    }
-    if (p.flags & PKT_F_RUMO) {
-        t->rumo = p.rumo_cd / 100.0f;
-    }
-    if (p.flags & PKT_F_ALT) {
-        t->alt = p.alt_dm / 10.0f;
-    }
-    if (p.flags & PKT_F_ACEL) {
-        t->ax = p.acel_x_mg / 1000.0f;
-        t->ay = p.acel_y_mg / 1000.0f;
-        t->az = p.acel_z_mg / 1000.0f;
-    }
-    return DEC_OK;
-}
 
 // ---------------------------------------------------------------------------
 // Estatisticas
@@ -220,16 +138,97 @@ static unsigned conta_perdidos(uint16_t contador)
 
 // ---------------------------------------------------------------------------
 // FORMATO DE SAIDA NO DISPLAY (21 colunas x 8 linhas) e log legivel
+//
+// So a lora_rx_task desenha no display (nenhuma outra task mexe no OLED).
+// A linha 1 mostra o estado do Wi-Fi; no modo de configuracao do Wi-Fi a tela
+// inteira mostra a rede e a senha para conectar o celular.
 // ---------------------------------------------------------------------------
+static bool tela_em_config;      // a tela de configuracao esta desenhada
+static char status_desenhado[24];
+
+// Texto da linha 1: com Wi-Fi, o estado do envio para a AWS; sem Wi-Fi, o do Wi-Fi
+static void texto_status(char *s, size_t tam)
+{
+    if (!nuvem_linha_status(s, tam)) {
+        rede_linha_status(s, tam);
+    }
+}
+
+// Linha 1: estado da rede, completada com espacos para apagar o texto anterior
+static void linha_rede(void)
+{
+    char s[24];
+    texto_status(s, sizeof(s));
+    oled_printf(0, 1, "%-21.21s", s);
+    snprintf(status_desenhado, sizeof(status_desenhado), "%s", s);
+}
+
+static void tela_config(void)
+{
+    oled_clear();
+    oled_text(0, 0, "Configurar Wi-Fi");
+    oled_hline(1);
+    oled_text(0, 2, "No celular, conecte:");
+    oled_printf(0, 3, "%.21s", rede_ap_ssid());
+    oled_printf(0, 4, "Senha: %s", rede_ap_senha());
+    oled_text(0, 5, "Abra 192.168.4.1");
+    oled_text(0, 7, "PRG 3s: sair");
+    oled_update();
+}
+
+static void tela_aguardando(void)
+{
+    oled_clear();
+    oled_text(0, 0, "Receptor LoRa");
+    linha_rede();
+    oled_printf(0, 3, "%.1f MHz  SF%d", LORA_FREQ_HZ / 1e6, LORA_SF);
+    oled_text(0, 5, "Aguardando pacotes...");
+    char sd[24];
+    fila_texto(sd, sizeof(sd));
+    oled_printf(0, 7, "%.21s", sd);
+    oled_update();
+}
+
+// Chamada a cada volta do laco (no maximo 1 s sem pacote): troca para a tela de
+// configuracao e de volta, e atualiza a linha do Wi-Fi quando ela muda.
+// Devolve true se a tela de configuracao esta ativa (nao desenhar a telemetria).
+static bool tela_rede(bool recebeu_algo)
+{
+    if (!oled_ok) {
+        return rede_em_config();
+    }
+    if (rede_em_config()) {
+        if (!tela_em_config) {
+            tela_config();
+            tela_em_config = true;
+        }
+        return true;
+    }
+    if (tela_em_config) {
+        tela_em_config = false;
+        if (!recebeu_algo) {
+            tela_aguardando();
+        }
+        return false;
+    }
+    char s[24];
+    texto_status(s, sizeof(s));
+    if (!recebeu_algo && strcmp(s, status_desenhado) != 0) {
+        linha_rede();
+        oled_update();
+    }
+    return false;
+}
+
 static void telemetria_print(const telemetria_t *t, int rssi, float snr)
 {
     const bool com_posicao = t->com_posicao;
     const bool com_hora = t->com_hora;
 
-    if (oled_ok) {
+    if (oled_ok && !tela_rede(true)) {
         oled_clear();
         oled_printf(0, 0, "RX #%u  Perd: %u", t->contador, total.perdidos);
-        oled_hline(1);
+        linha_rede();
         if (com_posicao) {
             oled_printf(0, 2, "Lat: %.6f", t->lat);
             oled_printf(0, 3, "Lon: %.6f", t->lon);
@@ -288,7 +287,8 @@ static void lora_rx_task(void *arg)
         int n = lora_receive(buf, PACOTE_MAX, &rssi, &snr, RX_TIMEOUT_MS);
 
         if (n == 0) {
-            continue;  // nada chegou ainda
+            tela_rede(false);  // nada chegou: aproveita para atualizar o estado do Wi-Fi
+            continue;
         }
         if (n == -1) {
             total.corrompidos++;
@@ -336,6 +336,15 @@ static void lora_rx_task(void *arg)
 
         telemetria_print(&t, rssi, snr);
 
+        // Nuvem: a hora do GPS acerta o relogio enquanto nao ha SNTP; depois o pacote
+        // entra na fila de envio para a AWS com o id do voo
+        if (t.com_hora) {
+            relogio_hora_gps(t.unix_s);
+        }
+        char voo[VOO_MAX];
+        voo_para(&t, voo, sizeof(voo));
+        nuvem_publicar(buf, n, rssi, snr, voo);
+
         if (bloco.recebidos >= RESUMO_A_CADA) {
             resumo_print(&bloco);
             memset(&bloco, 0, sizeof(bloco));
@@ -371,16 +380,36 @@ void app_main(void)
         return;
     }
 
+    // Fila de envio: RAM, flash do micro e cartao microSD (se houver). Antes da tarefa de
+    // recepcao, porque recupera o que ficou gravado na flash e no cartao.
+    fila_iniciar();
+
+    // Wi-Fi: conecta sozinho numa rede salva (ou abre a configuracao se nao houver
+    // nenhuma). Se falhar, o receptor continua funcionando so pela serial.
+    err = rede_iniciar();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao iniciar o Wi-Fi: %s (seguindo so com a serial)", esp_err_to_name(err));
+    }
+
+    // Envio direto para o AWS IoT Core (MQTT). Sem certificado na compilacao ou sem
+    // Wi-Fi, o receptor segue normalmente pela serial e pelo display.
+    voo_iniciar();
+    err = nuvem_iniciar();
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+        ESP_LOGE(TAG, "Falha ao iniciar o envio para a AWS: %s", esp_err_to_name(err));
+    }
+
+    // LED de rede: aceso = com rede, piscando = sem rede
+    err = led_iniciar();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao iniciar o LED: %s", esp_err_to_name(err));
+    }
+
     ESP_LOGI(TAG, "Receptor pronto: %.1f MHz, SF%d. Aguardando pacotes...",
              LORA_FREQ_HZ / 1e6, LORA_SF);
     if (oled_ok) {
-        oled_clear();
-        oled_text(0, 0, "Receptor LoRa");
-        oled_hline(1);
-        oled_printf(0, 3, "%.1f MHz  SF%d", LORA_FREQ_HZ / 1e6, LORA_SF);
-        oled_text(0, 5, "Aguardando pacotes...");
-        oled_update();
+        tela_aguardando();
     }
 
-    xTaskCreate(lora_rx_task, "lora_rx_task", 6144, NULL, 5, NULL);  // log com float
+    xTaskCreate(lora_rx_task, "lora_rx_task", 8192, NULL, 5, NULL);  // log com float + NVS do voo
 }

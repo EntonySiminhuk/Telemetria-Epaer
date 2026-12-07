@@ -1,0 +1,4 @@
+## Componentes baixados pelo Component Manager (pasta managed_components/, fora do git).
+## No ESP-IDF 6 o cliente MQTT saiu do IDF e virou componente do registro da Espressif.
+dependencies:
+  espressif/mqtt: "^1.0.0"
