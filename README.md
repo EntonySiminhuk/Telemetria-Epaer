@@ -157,9 +157,14 @@ desenvolvimento e garante rádios configurados de forma idêntica.
 
 > **Nunca ligue uma placa sem a antena LoRa conectada.** A potência refletida pode danificar o SX1262.
 
+Os esquemáticos abaixo foram feitos no **EasyEDA** antes de soldar as placas e serviram de guia
+para a montagem. As tabelas de ligação de cada placa repetem o que eles mostram.
+
 ### Transmissor
 
-1. Solde a Heltec V3, o GY-91 e o GPS na placa perfurada, com fios curtos.
+![Esquemático do transmissor (EasyEDA)](Docs/07_esquematico_transmissor.jpg)
+
+1. Solde a Heltec V3, o GY-91 e o GPS na placa perfurada, com fios curtos, seguindo o esquemático.
 2. Faça as ligações:
 
    | GPS NEO-6M | Heltec V3 |
@@ -188,8 +193,10 @@ desenvolvimento e garante rádios configurados de forma idêntica.
 
 ### Estação de solo
 
+![Esquemático da estação de solo com o módulo microSD (EasyEDA)](Docs/08_esquematico_receptor.jpg)
+
 1. Rosqueie a antena LoRa.
-2. (Opcional) Ligue o módulo microSD:
+2. (Opcional) Ligue o módulo microSD, como no esquemático:
 
    | Módulo microSD | Heltec V3 |
    |---|---|
