@@ -1,0 +1,12 @@
+{
+  "TableName": "epaer-telemetria",
+  "AttributeDefinitions": [
+    { "AttributeName": "voo", "AttributeType": "S" },
+    { "AttributeName": "ts", "AttributeType": "N" }
+  ],
+  "KeySchema": [
+    { "AttributeName": "voo", "KeyType": "HASH" },
+    { "AttributeName": "ts", "KeyType": "RANGE" }
+  ],
+  "BillingMode": "PAY_PER_REQUEST"
+}

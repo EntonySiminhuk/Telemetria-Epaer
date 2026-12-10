@@ -1,0 +1,13 @@
+{
+  "sql": "SELECT *, CASE isUndefined(ts) WHEN true THEN timestamp() ELSE ts END AS ts FROM 'epaer/telemetria'",
+  "awsIotSqlVersion": "2016-03-23",
+  "ruleDisabled": false,
+  "actions": [
+    {
+      "dynamoDBv2": {
+        "roleArn": "arn:aws:iam::<ID_DA_CONTA>:role/<PAPEL_QUE_GRAVA_NO_DYNAMODB>",
+        "putItem": { "tableName": "epaer-telemetria" }
+      }
+    }
+  ]
+}
