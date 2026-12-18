@@ -500,18 +500,22 @@ Próximos passos:
 
 ## Uso de inteligência artificial generativa
 
-Usamos o **Claude Code** (Anthropic), com o modelo **Claude Opus 5.5**, no código e na
-documentação:
+O projeto foi desenvolvido pela equipe. Usamos o **Claude Code** (Anthropic), com o modelo
+**Claude Opus 5.5**, como **ferramenta de auxílio** no desenvolvimento do código e da
+documentação, da mesma forma que se usa a documentação dos fabricantes ou exemplos de
+referência.
 
-| Parte | O que a ferramenta gerou ou revisou |
+A equipe definiu os requisitos e a arquitetura, escolheu os componentes, montou e soldou o
+hardware, fez os ensaios e tomou as decisões do projeto. A ferramenta foi usada para:
+
+| Parte | Como a ferramenta auxiliou |
 |---|---|
-| Firmware do transmissor | Integração do GY-91, pacote binário, fusão da altura, log em flash |
-| Firmware da estação de solo | Recepção LoRa, Wi-Fi com página de configuração, envio MQTT para a AWS, fila em RAM, flash e microSD |
-| Painel e nuvem | Páginas e módulos JavaScript do painel, Lambda da API, ponte da serial, simulador de voo e scripts de publicação |
-| Documentação | Os READMEs, este incluído, e os arquivos de [config_exemplo/](config_exemplo) |
+| Firmwares do transmissor e da estação de solo | Sugestões de implementação, revisão de código e ajuda na depuração (GY-91, rádio LoRa, Wi-Fi, envio MQTT e fila sem rede) |
+| Painel e nuvem | Sugestões de implementação e revisão dos módulos do painel, da Lambda e dos scripts em Python |
+| Documentação | Organização e revisão dos READMEs e dos arquivos de [config_exemplo/](config_exemplo) |
 
-A equipe definiu os requisitos, montou o hardware, revisou o que foi gerado e verificou o
-resultado:
+Todo trecho sugerido pela ferramenta foi lido, ajustado quando necessário e testado pela equipe
+antes de entrar no repositório:
 
 - **Compilação:** os dois firmwares compilam com os avisos tratados como erro (`-Wall -Wextra -Werror`).
 - **Bancada:** com as duas placas gravadas, conferimos os dados no monitor serial, no display e
