@@ -1,13 +1,30 @@
-# Telemetria-Epaer
+# Telemetria da EPAER
 
-Sistema de telemetria IoT para aeromodelo, com enlace **LoRa** de 915 MHz, envio por **MQTT** ao
-**AWS IoT Core** e **dashboard web**, desenvolvido para a **EPAER – Equipe Patobranquense de
-AeroDesign** (UTFPR, Pato Branco).
+Projeto desenvolvido no semestre 2026/2, no âmbito das disciplinas de **Desenvolvimento de
+Aplicações para Internet das Coisas** e **Oficina de Integração**, do curso de Engenharia de
+Computação da Universidade Tecnológica Federal do Paraná (UTFPR), Campus Pato Branco.
 
-**Alunos Oficina de Integração:** Laura Copetti, Entony Siminhuk e Isaque Santana.
-**Alunos IoT:** Laura Copetti, Entony Siminhuk e Lorenzo Bonetti.
+## Integrantes de Internet das Coisas
 
-**Dashboard online:** https://main.dw0xmioifo49q.amplifyapp.com
+- Laura Copetti
+- Entony Siminhuk
+- Lorenzo Bonetti
+
+## Integrantes de Oficina de Integração
+
+- Laura Copetti
+- Entony Siminhuk
+- Isaque Santana
+
+## Sobre o projeto
+
+O sistema foi desenvolvido para a EPAER, Equipe Patobranquense de AeroDesign. O transmissor,
+embarcado no aeromodelo, envia as medições por **LoRa** (915 MHz) à estação de solo, que as
+publica por **MQTT** no **AWS IoT Core**. O painel web permite acompanhar os voos ao vivo e rever
+os trajetos. Os testes em movimento foram feitos com o transmissor em um carro; o ensaio em voo
+é a próxima etapa (veja [Testes realizados e próximos passos](#testes-realizados-e-próximos-passos)).
+
+**Painel online:** https://main.dw0xmioifo49q.amplifyapp.com
 
 ![Fluxo completo da telemetria](Docs/03_fluxo_completo.png)
 
@@ -24,7 +41,9 @@ AeroDesign** (UTFPR, Pato Branco).
 9. [Como executar](#como-executar)
 10. [Arquivos de configuração](#arquivos-de-configuração)
 11. [Formato dos dados](#formato-dos-dados)
-12. [Limitações e próximos passos](#limitações-e-próximos-passos)
+12. [Testes realizados e próximos passos](#testes-realizados-e-próximos-passos)
+13. [Uso de inteligência artificial generativa](#uso-de-inteligência-artificial-generativa)
+14. [Licença](#licença)
 
 ## Contexto
 
@@ -436,19 +455,80 @@ Detalhes campo a campo: [formato do pacote binário](transmissor/README.md#forma
 > Uma mudança em `pacote.h` deve alterar os dois firmwares **no mesmo commit** e subir
 > `PACOTE_VERSAO`; as duas placas precisam ser gravadas juntas.
 
-## Limitações e próximos passos
+## Testes realizados e próximos passos
 
-Testes feitos em solo (bancada, a pé e um percurso de 14 min com o transmissor num carro: 3570
-pacotes no dashboard a ~4,2 pacotes/s, perda de até 1% a menos de 100 m e acima de 60% além de
-300 m, com as antenas perto do chão).
+### Testes em solo (realizados)
+
+Todos os ensaios foram feitos **em solo**. Os pacotes perdidos foram contados pelos números que
+faltam no contador, e a distância foi calculada pelas posições do GPS.
+
+| Ensaio | Data | Como foi | Resultado |
+|---|---|---|---|
+| **T1 – aeromodelo parado** | 02/12/2026, 63 s | Transmissor no aeromodelo parado, receptor ligado ao computador | 288 pacotes recebidos, **nenhuma perda**. GPS ainda sem posição aprovada: o painel deixou o mapa vazio em vez de mostrar posição falsa. Carga de 1,006 g; altura entre −2,8 e −1,8 m (deriva do barômetro sem correção do GPS) |
+| **T2 – afastamento a pé** | 02/12/2026, 10 min | Transmissor levado a pé, ida e volta, até 142 m do receptor | Perda total de **1,6%** (43 de 2717). Uma única perda até ~120 m; 40 perdas entre 119 e 142 m, com RSSI médio de ~−100 dBm (percurso obstruído) |
+| **T3 – ensaio com carro** | 06/12/2026, 14 min | Transmissor dentro de um carro, estação parada enviando à AWS; duas voltas, até ~200 m e ~460 m | **3570 de 3883** pacotes chegaram ao banco: perda de **8,1%**, média de **4,2 pacotes/s**, 99,8% com todos os dados válidos. Perda de até 1% a menos de 100 m, 6% entre 100 e 200 m, 25% entre 200 e 300 m e mais de 60% além de 300 m |
+
+Observações do T3:
+
+- Com as duas antenas perto do chão e o caminho bloqueado por prédios e vegetação, a região de
+  operação (perda abaixo de 5%) foi até cerca de **150 m**.
+- Houve uma falha de 26 pacotes seguidos com o carro parado a menos de 1 m da estação. As causas
+  possíveis são saturação do receptor ou recepção travada; os dados não permitem distinguir.
+- A altura marcou −5,3 m ao voltar ao ponto de partida, 14 min depois: um erro de ~6 m acumulado,
+  esperado com a correção lenta pelo GPS.
+
+Testes complementares, sem o avião:
+
+- **Voo simulado de 1 h** (16.200 pacotes, [simulador_voo.py](nuvem/simulador_voo.py)): o painel
+  abriu o voo em ~0,1 s, e cada atualização ao vivo levou ~40 ms.
+- **Simulação da altura** em um voo de 12 min: a fusão barômetro + GPS manteve o erro em ~1 m,
+  contra 10 m do barômetro sozinho ([detalhes](transmissor/README.md#altura-sobre-o-solo)).
+
+### Voos previstos (ainda não realizados)
+
+Nenhum ensaio foi feito em voo. O alcance e as medidas de atitude e altura **ainda não foram
+avaliados nas condições reais**. Com o avião dezenas de metros acima do solo e com visada direta
+para a estação, espera-se um alcance bem maior que o do T3, o que precisa ser verificado.
+
+Próximos passos:
 
 - Testar em voo, com a antena da estação elevada, para medir o alcance real.
-- Medir o atraso entre a medição e a exibição no dashboard.
-- Testar a fila da estação com quedas de internet controladas.
-- Calibrar a bússola (`IMU_MAG_OFFSET_*`).
+- Medir o atraso entre a medição e a exibição no painel.
+- Testar a fila da estação com quedas de internet controladas (implementada, mas não testada).
+- Calibrar a bússola (`IMU_MAG_OFFSET_*`), o que não foi feito nos ensaios.
 - Incluir o monitoramento de tensão e corrente da bateria, previsto no plano inicial.
+
+## Uso de inteligência artificial generativa
+
+Usamos o **Claude Code** (Anthropic), com o modelo **Claude Opus 5.5**, no código e na
+documentação:
+
+| Parte | O que a ferramenta gerou ou revisou |
+|---|---|
+| Firmware do transmissor | Integração do GY-91, pacote binário, fusão da altura, log em flash |
+| Firmware da estação de solo | Recepção LoRa, Wi-Fi com página de configuração, envio MQTT para a AWS, fila em RAM, flash e microSD |
+| Painel e nuvem | Páginas e módulos JavaScript do painel, Lambda da API, ponte da serial, simulador de voo e scripts de publicação |
+| Documentação | Os READMEs, este incluído, e os arquivos de [config_exemplo/](config_exemplo) |
+
+A equipe definiu os requisitos, montou o hardware, revisou o que foi gerado e verificou o
+resultado:
+
+- **Compilação:** os dois firmwares compilam com os avisos tratados como erro (`-Wall -Wextra -Werror`).
+- **Bancada:** com as duas placas gravadas, conferimos os dados no monitor serial, no display e
+  no painel; as capturas reais estão em [captura_bancada.txt](captura_bancada.txt) e
+  [InformacoesGPSParado.txt](InformacoesGPSParado.txt).
+- **Nuvem e painel:** testados com o simulador de voo antes de usar o hardware real.
+- **Ensaios em solo:** T1, T2 e T3, com os resultados da seção
+  [Testes realizados](#testes-em-solo-realizados).
+
+Os commits feitos com auxílio da ferramenta a partir de dezembro de 2026 trazem a linha
+`Assisted-by: Claude Code (Claude Opus 5.5)`, como no projeto LLVM.
 
 ## Licença
 
-Firmwares em domínio público / CC0, conforme os arquivos `LICENSE` de
-[transmissor](transmissor/LICENSE) e [receptor](receptor/LICENSE).
+- [Transmissor](transmissor/LICENSE) e [receptor](receptor/LICENSE): domínio público ou CC0.
+- [Painel](dashboard/LICENSE): MIT.
+- [Serviços em nuvem](nuvem/LICENSE): MIT.
+
+As dependências (ESP-IDF, `espressif/mqtt`, Leaflet, Chart.js, `boto3`, `pyserial`) mantêm suas
+próprias licenças.
